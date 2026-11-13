@@ -30,6 +30,15 @@ local function LinesLabel(n)
     return n == 0 and (ALL or "All") or ("Top " .. n)
 end
 
+-- Menu look: Blizzard's style 2 (same art as the session menu) but with more room inside.
+-- Style 2 keeps its items only 3px from the sides; this gives them some breathing space.
+local MenuMixin = CreateFromMixins(MenuStyle2Mixin)
+local MENU_INSET = { left = 10, top = 9, right = 10, bottom = 10 }
+local MENU_CHILD_PADDING = { width = 12, height = 0 }
+function MenuMixin:GetInset() return MENU_INSET end
+function MenuMixin:GetChildExtentPadding() return MENU_CHILD_PADDING end
+ns.MenuMixin = MenuMixin
+
 -- Keep very long names from stretching the submenu.
 local MAX_NAME = 22
 local function ShortName(name)
@@ -129,6 +138,7 @@ function ns.AttachButton(window)
     -- Nudge the icon when pressed, like Blizzard does with the dropdown's text.
     if button.SetDisplacedRegions then button:SetDisplacedRegions(2, -1, icon) end
 
+    button.menuMixin = MenuMixin -- read by DropdownButtonMixin when it builds the menu
     button:SetupMenu(BuildMenu)
     button:HookScript("OnMouseDown", OnMouseDown)
     button:HookScript("OnEnter", OnEnter)

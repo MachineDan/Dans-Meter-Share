@@ -142,6 +142,12 @@ strtrim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 local printed = {}
 print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
 SlashCmdList = {}
+CreateFromMixins = function(...)
+    local t = {}
+    for _, m in ipairs({ ... }) do for k, v in pairs(m) do t[k] = v end end
+    return t
+end
+MenuStyle2Mixin = { Generate = function() end, GetInset = function() return { left = 3, top = 6, right = 3, bottom = 7 } end }
 StaticPopupDialogs = {}
 local popup = { shown = nil }
 StaticPopup_Show = function(which, _, _, data) popup.shown, popup.data = which, data end
@@ -252,6 +258,9 @@ Eq(b1 and b1.width, 18, "same width as the session dropdown")
 Eq(b1 and b1.points.RIGHT[3], -6, "6px gap to the session dropdown, same as session box to gear")
 Expect(b1 and b1.Text.hidden, "template text hidden; the icon replaces it")
 Eq(b1 and b1.Icon.atlas, "chatframe-button-icon-TTS", "icon uses the chat atlas when it exists")
+Eq(b1 and b1.menuMixin, ns.MenuMixin, "menu uses our padded style")
+Eq(ns.MenuMixin.Generate, MenuStyle2Mixin.Generate, "same background art as the session menu")
+Expect(ns.MenuMixin:GetInset().left > MenuStyle2Mixin.GetInset().left, "more side padding than Blizzard's style 2")
 for k in pairs(win1) do
     Expect(type(k) ~= "string" or not k:match("^Dans"), "nothing of ours written into Blizzard's window: " .. tostring(k))
 end
