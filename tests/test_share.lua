@@ -21,6 +21,7 @@ function FrameMethods:EnableMouse(on) self.mouse = on end
 function FrameMethods:GetFrameLevel() return self.level or 1 end
 function FrameMethods:SetFrameLevel(l) self.level = l end
 function FrameMethods:GetHeight() return self.height or 18 end
+function FrameMethods:GetWidth() return self.width or 18 end
 function FrameMethods:SetSize(w, h) self.width, self.height = w, h end
 function FrameMethods:SetupMenu(gen) self.menuGen = gen end
 function FrameMethods:HookScript(name, fn)
@@ -240,6 +241,8 @@ Expect(win1.DamageMeterTypeDropdown.TypeName.points.RIGHT[1] == b1, "type label 
 Eq(b1 and b1.kind, "DropdownButton", "button is a dropdown like its neighbours")
 Eq(b1 and b1.template, "WowStyle2DropdownTemplate", "same template as the session dropdown")
 Eq(b1 and b1.height, 18, "same height as the session dropdown")
+Eq(b1 and b1.width, 18, "same width as the session dropdown")
+Eq(b1 and b1.points.RIGHT[3], -4, "4px gap to the session dropdown")
 Expect(b1 and b1.Text.hidden, "template text hidden; the icon replaces it")
 Eq(b1 and b1.Icon.atlas, "chatframe-button-icon-TTS", "icon uses the chat atlas when it exists")
 for k in pairs(win1) do

@@ -92,12 +92,16 @@ function ns.AttachButton(window)
     local button = CreateFrame("DropdownButton", nil, window, "WowStyle2DropdownTemplate")
     button.window = window
     buttons[window] = button
-    button:SetSize(24, session:GetHeight() > 0 and session:GetHeight() or 18)
-    button:SetPoint("RIGHT", session, "LEFT", -2, 0)
+    -- Same box as the session dropdown ("C"/"O"); a little more gap than Blizzard's -2 because the
+    -- gear's atlas has built-in padding and the boxes looked cramped side by side.
+    local width = session:GetWidth()
+    local height = session:GetHeight()
+    button:SetSize(width and width >= 18 and width or 18, height and height > 0 and height or 18)
+    button:SetPoint("RIGHT", session, "LEFT", -4, 0)
     if button.Text then button.Text:Hide() end
 
     local icon = button:CreateTexture(nil, "OVERLAY")
-    icon:SetSize(14, 14)
+    icon:SetSize(11, 11) -- about the size of the session box's letter
     icon:SetPoint("CENTER", 0, 0)
     SetIcon(icon)
     button.Icon = icon
