@@ -242,7 +242,7 @@ Eq(b1 and b1.kind, "DropdownButton", "button is a dropdown like its neighbours")
 Eq(b1 and b1.template, "WowStyle2DropdownTemplate", "same template as the session dropdown")
 Eq(b1 and b1.height, 18, "same height as the session dropdown")
 Eq(b1 and b1.width, 18, "same width as the session dropdown")
-Eq(b1 and b1.points.RIGHT[3], -4, "4px gap to the session dropdown")
+Eq(b1 and b1.points.RIGHT[3], -6, "6px gap to the session dropdown, same as session box to gear")
 Expect(b1 and b1.Text.hidden, "template text hidden; the icon replaces it")
 Eq(b1 and b1.Icon.atlas, "chatframe-button-icon-TTS", "icon uses the chat atlas when it exists")
 for k in pairs(win1) do
