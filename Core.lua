@@ -45,37 +45,14 @@ ns.CHANNELS = {
       avail = function() return IsInGuild() end },
     { key = "SAY", label = SAY or "Say", needsClick = true,
       avail = function() return true end },
-    -- Whisper needs a name: the menu offers your target, people you whispered lately, or typing one.
+    -- Whisper needs a name: the menu offers people you whispered lately, or typing one.
     { key = "WHISPER", label = WHISPER or "Whisper",
       avail = function() return true end },
 }
 ns.CHANNEL_BY_KEY = {}
 for _, c in ipairs(ns.CHANNELS) do ns.CHANNEL_BY_KEY[c.key] = c end
 
--- WoW Forever names are "First Surname"; UnitName returns them separately and a whisper needs both.
-function ns.FullUnitName(unit)
-    local name, second = UnitName(unit)
-    if not name then return nil end
-    if second and second ~= "" then
-        if _G.WOW_PROJECT_CAMELOT and WOW_PROJECT_ID == WOW_PROJECT_CAMELOT then
-            local consts = Constants and Constants.CharacterNameSeparatorConsts
-            return name .. (consts and consts.CHARACTERNAME_SURNAME_SEPARATOR or " ") .. second
-        end
-        return name .. "-" .. second -- other clients: second value is the realm
-    end
-    return name
-end
-
--- Your current target, if it's another friendly player you can whisper.
-function ns.WhisperTarget()
-    if UnitExists("target") and UnitIsPlayer("target") and not UnitIsUnit("target", "player")
-        and UnitIsFriend("player", "target") then
-        return ns.FullUnitName("target")
-    end
-end
-
--- People you whispered (or who whispered you) lately, newest first. The menu lists these so you
--- don't have to target someone to whisper them.
+-- People you whispered (or who whispered you) lately, newest first, listed in the Whisper submenu.
 local function CleanName(name)
     if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return nil end
     name = strtrim(name)
@@ -213,7 +190,7 @@ local ALIASES = {
 local function Help()
     ns.Print("click the speech bubble on the damage meter to share it. Shift-click shares again in the last channel.")
     print("  /dms party|raid|instance|guild|say [lines]  - share the main meter window")
-    print("  /dms whisper [name] [lines]  - whisper it (no name = your target)")
+    print("  /dms whisper name [lines]  - whisper it to someone")
     print("  /dms lines 3|5|10|all  - how many players to share (now: "
         .. (ns.DB().lines == 0 and "all" or ns.DB().lines) .. ")")
 end
@@ -230,7 +207,7 @@ SlashCmdList.DANSMETERSHARE = function(input)
         ns.DB().lines = math.floor(n)
         ns.Print("sharing " .. (n == 0 and "everyone" or ("the top " .. ns.DB().lines)) .. ".")
     elseif ALIASES[cmd] == "WHISPER" then
-        -- /dms w [name] [lines]: a trailing number or "all" is the line count, the rest is the name.
+        -- /dms w name [lines]: a trailing number or "all" is the line count, the rest is the name.
         local name, count = rest:match("^(.-)%s*(%S*)$")
         local n = (count:lower() == "all") and 0 or tonumber(count)
         if not n then name = rest end

@@ -287,7 +287,7 @@ Eq(MenuItem("Party").enabled, true, "party enabled in a party")
 Eq(MenuItem("Raid").enabled, false, "raid disabled outside a raid")
 Eq(MenuItem("Instance").enabled, false, "instance disabled outside an instance group")
 Eq(MenuItem("Guild").enabled, true, "guild enabled in a guild")
-Eq(MenuItem("Whisper target").enabled, false, "whisper target disabled without a target")
+Eq(MenuItem("Whisper target"), nil, "no whisper target entry")
 Expect(MenuItem("Whisper") ~= nil, "whisper submenu always there")
 Expect(MenuItem("Top 5").isSel(), "top 5 is the default")
 MenuItem("Top 3").setSel()
@@ -358,19 +358,15 @@ Eq(sent[2].msg, "1. Healy Dan 2 (67%)", "interrupts count and share")
 sources = saved
 win2.meterType = Enum.DamageMeterType.Dps
 
--- Whisper target: fixed label, full Forever name in the tooltip and the whisper
-state.target = { "Tanky", "Bob" }
+-- Whisper by name
+state.target = { "Healy", "Ann" }
 Click(b1)
-local wt = MenuItem("Whisper target")
-Expect(wt and wt.enabled, "whisper target enabled with a friendly player targeted")
-local tip = {}
-wt.tooltip(tip)
-Eq(tip.title, "Tanky Bob", "tooltip shows the target's full name")
-Reset()
-wt.fn()
-Eq(sent[1].chat, "WHISPER", "whisper chat type")
-Eq(sent[1].to, "Tanky Bob", "whisper goes to the full name")
+Eq(MenuItem("Whisper target"), nil, "targeting someone doesn't bring back a whisper target entry")
 state.target = nil
+Reset()
+ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
+Eq(sent[1].chat, "WHISPER", "whisper chat type")
+Eq(sent[1].to, "Tanky Bob", "whisper goes to the given name")
 
 -- Recent whispers: newest first, deduped, capped, filled from chat events too
 Eq(ns.db.recentWhispers[1], "Tanky Bob", "whispered name remembered")
@@ -509,8 +505,11 @@ SlashCmdList.DANSMETERSHARE("whisper Tanky Bob")
 Eq(sent[1] and sent[1].to, "Tanky Bob", "/dms whisper name without a count")
 Eq(#sent, 6, "/dms whisper name uses the saved count")
 Reset()
+state.target = { "Tanky", "Bob" }
 SlashCmdList.DANSMETERSHARE("w")
-Eq(#sent, 0, "/dms w with no name and no target sends nothing")
+Eq(#sent, 0, "/dms w with no name sends nothing, even with a target")
+Expect(printed[#printed]:find("who should I whisper"), "/dms w without a name explained")
+state.target = nil
 Reset()
 SlashCmdList.DANSMETERSHARE("")
 Expect(#printed > 0 and #sent == 0, "/dms alone prints help")

@@ -138,15 +138,15 @@ function ns.PrimaryWindow()
 end
 
 -- Share what a window shows. limit nil = the saved "how many" choice. For whispers, target is the
--- name to whisper; nil means your current target.
+-- name to whisper.
 function ns.ShareWindow(window, channel, limit, target)
     if not window then ns.Print(ns.ReasonText("nometer")) return end
     local c = ns.CHANNEL_BY_KEY[channel]
     if not c then return end
     if channel == "WHISPER" then
-        target = ns.CleanName(target) or ns.WhisperTarget()
+        target = ns.CleanName(target)
         if not target then
-            ns.Print("type a name or target a friendly player to whisper them.")
+            ns.Print("who should I whisper? Pick a name under Whisper, or use /dms w Name.")
             return
         end
         ns.RememberWhisper(target)

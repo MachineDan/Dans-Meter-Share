@@ -8,10 +8,8 @@ like it.
 
 - **Share in chat:** click the button and pick **Party**, **Raid**, **Instance**, **Guild** or **Say**.
   Channels you can't use right now are greyed out.
-- **Whisper** without targeting anyone:
-  - **Whisper target** sends it to your current target (the name is in the tooltip).
-  - The **Whisper** submenu lists the last 5 people you whispered or who whispered you, plus
-    **Type a name...**, which opens a box with the game's name auto-complete.
+- **Whisper:** the submenu lists the last 5 people you whispered or who whispered you, plus
+  **Type a name...**, which opens a box with the game's name auto-complete.
 - **How many:** in the same menu, choose **Top 3**, **Top 5**, **Top 10** or **All** (up to 40 lines).
   Your choice is remembered.
 - **Shares what the window shows:** damage, DPS, healing, interrupts, deaths and so on, for the
@@ -30,5 +28,5 @@ like it.
 ## Commands
 
 - `/dms party|raid|instance|guild|say [lines]`: share the main meter window (handy in a macro).
-- `/dms whisper [name] [lines]`: whisper it to someone (no name = your target).
+- `/dms whisper name [lines]`: whisper it to someone.
 - `/dms lines 3|5|10|all`: set how many players to share.

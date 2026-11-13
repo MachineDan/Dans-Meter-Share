@@ -51,15 +51,7 @@ local function BuildMenu(button, root)
     root:CreateTitle("Share in chat")
     for _, c in ipairs(ns.CHANNELS) do
         if c.key == "WHISPER" then
-            -- Fixed labels so long names never stretch the menu; the name is in the tooltip/submenu.
-            local who = ns.WhisperTarget()
-            local item = root:CreateButton("Whisper target", function() ns.ShareWindow(window, "WHISPER", nil, who) end)
-            item:SetEnabled(who ~= nil)
-            if item.SetTooltip then
-                item:SetTooltip(function(tooltip)
-                    GameTooltip_SetTitle(tooltip, who or "Target a friendly player first")
-                end)
-            end
+            -- Names live in a submenu so long ones never stretch the main menu.
             local sub = root:CreateButton(c.label)
             for _, name in ipairs(ns.DB().recentWhispers) do
                 sub:CreateButton(ShortName(name), function() ns.ShareWindow(window, "WHISPER", nil, name) end)
@@ -99,7 +91,7 @@ local function OnEnter(button)
     GameTooltip:AddLine("Click to pick a channel. " .. LinesLabel(ns.DB().lines) .. " players.", 1, 1, 1, true)
     local last = ns.DB().lastChannel
     if last and ns.CHANNEL_BY_KEY[last] then
-        GameTooltip:AddLine("Shift-click: share in " .. ns.ChannelText(last, ns.DB().lastWhisper or "your target")
+        GameTooltip:AddLine("Shift-click: share in " .. ns.ChannelText(last, ns.DB().lastWhisper)
             .. " again.", 1, 1, 1, true)
     end
     GameTooltip:Show()
