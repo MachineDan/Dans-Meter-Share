@@ -52,7 +52,7 @@ CreateFrame = function(kind, name, parent, template)
     if template then f.Text = NewFrame() end
     return f
 end
-local function Fire(event, ...)
+function Fire(event, ...)
     for _, f in ipairs(frames) do
         if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
     end
@@ -119,9 +119,19 @@ C_DamageMeter = {
     GetAvailableCombatSessions = function() return { { sessionID = 7, name = "Hogger", durationSeconds = 30 } } end,
 }
 
+-- The fake server echoes each message back (CHAT_MSG_<type>) right away, unless state.holdEcho
+-- is set; then echoes wait until ConfirmAll()/EchoNext() deliver them.
 local sent = {}
+local ECHO = { PARTY = "CHAT_MSG_PARTY", RAID = "CHAT_MSG_RAID", GUILD = "CHAT_MSG_GUILD", SAY = "CHAT_MSG_SAY",
+    INSTANCE_CHAT = "CHAT_MSG_INSTANCE_CHAT", WHISPER = "CHAT_MSG_WHISPER_INFORM" }
+local unechoed = {}
+local function Echo(s) Fire(ECHO[s.chat], s.msg, s.chat == "WHISPER" and s.to or "Healy Dan") end
 C_ChatInfo = {
-    SendChatMessage = function(msg, chatType, _, target) sent[#sent + 1] = { msg = msg, chat = chatType, to = target } end,
+    SendChatMessage = function(msg, chatType, _, target)
+        local s = { msg = msg, chat = chatType, to = target }
+        sent[#sent + 1] = s
+        if state.holdEcho then unechoed[#unechoed + 1] = s else Echo(s) end
+    end,
     InChatMessagingLockdown = function() return state.lockdown end,
 }
 InCombatLockdown = function() return state.combat end
@@ -175,14 +185,13 @@ local function Advance(sec)
     end
     for _, t in ipairs(due) do t.fn() end
 end
--- The game confirming each whisper we sent (one at a time), until nothing new goes out.
+-- Deliver held echoes one by one, until nothing new goes out.
+local function EchoNext()
+    local s = table.remove(unechoed, 1)
+    if s then Echo(s) end
+end
 local function ConfirmWhispers()
-    local confirmed = 0
-    while confirmed < #sent do
-        confirmed = confirmed + 1
-        local s = sent[confirmed]
-        if s.chat == "WHISPER" then Fire("CHAT_MSG_WHISPER_INFORM", s.msg, s.to) end
-    end
+    while #unechoed > 0 do EchoNext() end
 end
 local function Tick()
     for _, t in ipairs(tickers) do if not t.cancelled then t.fn() end end
@@ -388,44 +397,81 @@ ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 Eq(sent[1].chat, "WHISPER", "whisper chat type")
 Eq(sent[1].to, "Tanky Bob", "whisper goes to the given name")
 
--- Whispers go one line at a time, title first, each after the game confirms the previous one
+-- Lines go one at a time, title first, each after the game echoes the previous one
 ns.db.lines = 3
+state.holdEcho = true
 Reset()
 ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 Eq(#sent, 1, "only the title goes out before the game confirms it")
 Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "title is the first whisper")
-Fire("CHAT_MSG_WHISPER_INFORM", sent[1].msg, "Tanky Bob")
-Eq(#sent, 2, "next line after the confirmation")
+Fire("CHAT_MSG_WHISPER_INFORM", "unrelated whisper", "Tanky Bob")
+Eq(#sent, 1, "an unrelated whisper doesn't count as the echo")
+EchoNext()
+Eq(#sent, 2, "next line after the echo")
 Eq(sent[2].msg:sub(1, 3), "1. ", "then the first player")
 ConfirmWhispers()
 Eq(#sent, 4, "all lines sent once confirmed")
 Eq(sent[4].msg:sub(1, 3), "3. ", "in order")
-Eq(ns.whisperChain, nil, "chain done")
+Eq(ns.sendChain, nil, "chain done")
 
--- No confirmation: the rest is sent anyway after the timeout
+-- No echo: the rest is sent anyway after the timeout
+unechoed = {}
 Reset()
 ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 Advance(1)
 Eq(#sent, 1, "waits for the confirmation")
 Advance(3)
 Eq(#sent, 4, "sends the rest after the timeout instead of losing it")
-Eq(ns.whisperChain, nil, "chain cleared after the timeout")
+Eq(ns.sendChain, nil, "chain cleared after the timeout")
 
+unechoed = {}
 -- Player not found: stop instead of erroring once per line
 ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
 Reset()
 ns.ShareWindow(win1, "WHISPER", nil, "Nobody Here")
 Fire("CHAT_MSG_SYSTEM", "No player named 'Nobody Here' is currently playing.")
-Eq(ns.whisperChain, nil, "stops when the player isn't online")
+Eq(ns.sendChain, nil, "stops when the player isn't online")
 Advance(5)
 Eq(#sent, 1, "nothing more sent to a player who isn't online")
 Expect(ns.db.recentWhispers[1] ~= "Nobody Here", "a name that isn't online is dropped from recent")
 
--- Other channels still go out all at once (Say needs the click)
+-- Party/guild are paced the same way
+unechoed = {}
+Reset()
+ns.ShareWindow(win1, "GUILD")
+Eq(#sent, 1, "guild: title first, then waits")
+Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "guild title first")
+Fire("CHAT_MSG_GUILD", "1. someone else talking", "Other Guy")
+Eq(#sent, 1, "someone else's guild message doesn't advance it")
+ConfirmWhispers()
+Eq(#sent, 4, "guild: all lines after echoes")
+Eq(sent[2].msg:sub(1, 3), "1. ", "guild in order")
+unechoed = {}
+Reset()
+ns.ShareWindow(win1, "PARTY")
+Fire("CHAT_MSG_PARTY_LEADER", sent[1].msg, "Healy Dan")
+Eq(#sent, 2, "party leader echo counts too")
+unechoed = {}
+ns.sendChain = nil
+
+-- Say still goes out all at once (it needs the click)
 Reset()
 ns.ShareWindow(win1, "SAY")
 Eq(#sent, 4, "say sends everything in the same click")
 Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "title first in say")
+unechoed = {}
+state.holdEcho = false
+
+-- Sends and echoes are logged for /dms debug
+local log = ns.db.log
+Expect(#log > 0 and #log <= 40, "log kept and capped")
+Expect(log[#log]:find("sent SAY 3%. "), "log records sends: " .. tostring(log[#log]))
+local foundEcho = false
+for _, e in ipairs(log) do if e:find(" echo GUILD ") then foundEcho = true end end
+Expect(foundEcho, "log records echoes")
+Reset()
+SlashCmdList.DANSMETERSHARE("debug")
+Expect(#printed > 1, "/dms debug prints the log")
 ns.db.lines = 2
 
 -- Recent whispers: newest first, deduped, capped, filled from chat events too

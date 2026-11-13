@@ -20,6 +20,7 @@ function ns.LoadSettings()
     end
     if type(db.lines) ~= "number" or db.lines < 0 then db.lines = ns.DEFAULTS.lines end
     if type(db.recentWhispers) ~= "table" then db.recentWhispers = {} end
+    if type(db.log) ~= "table" then db.log = {} end
     ns.db = db
 end
 
@@ -165,57 +166,84 @@ function ns.ReasonText(reason)
     return "couldn't share (" .. tostring(reason) .. ")."
 end
 
--- Whispers sent in one go can reach the chat out of order (seen in-game: the first line, the
--- title, came after the players). So whispers go one line at a time: the next line is sent when
--- the game confirms the previous one (CHAT_MSG_WHISPER_INFORM). If "no player named ..." comes
--- back we stop; if no confirmation arrives in time we send the rest anyway rather than lose it.
-local WHISPER_STEP_TIMEOUT = 3
-ns.whisperChain = nil
+-- Lines sent in one go can reach the chat out of order (seen in-game: the title came after the
+-- players). So lines go one at a time: the next one is sent when the game echoes the previous
+-- one back to us (CHAT_MSG_PARTY, CHAT_MSG_WHISPER_INFORM, ...). If "no player named ..." comes
+-- back we stop; if no echo arrives in time we send the rest anyway rather than lose it.
+-- Say is the exception: outside instances the game only allows it straight from a click, so it
+-- has to go out all at once.
+local STEP_TIMEOUT = 3
+ns.sendChain = nil
 
-local function SendNextWhisper()
-    local chain = ns.whisperChain
+-- Which chat events echo our own message for each channel.
+local ECHO_EVENTS = {
+    CHAT_MSG_PARTY = "PARTY", CHAT_MSG_PARTY_LEADER = "PARTY",
+    CHAT_MSG_RAID = "RAID", CHAT_MSG_RAID_LEADER = "RAID",
+    CHAT_MSG_INSTANCE_CHAT = "INSTANCE_CHAT", CHAT_MSG_INSTANCE_CHAT_LEADER = "INSTANCE_CHAT",
+    CHAT_MSG_GUILD = "GUILD", CHAT_MSG_SAY = "SAY", CHAT_MSG_WHISPER_INFORM = "WHISPER",
+}
+ns.ECHO_EVENTS = ECHO_EVENTS
+
+-- Small log of what we sent and what came back, kept in SavedVariables for /dms debug.
+local LOG_SIZE = 40
+function ns.Log(kind, channel, msg)
+    local log = ns.DB().log
+    log[#log + 1] = string.format("%.2f %s %s %s", GetTime(), kind, channel, tostring(msg))
+    while #log > LOG_SIZE do table.remove(log, 1) end
+end
+
+local function Send(line, channel, target)
+    ns.Log("sent", channel, line)
+    return pcall(RawSend, line, channel, target)
+end
+
+local function SendNext()
+    local chain = ns.sendChain
     if not chain then return end
     chain.index = chain.index + 1
     local line = chain.lines[chain.index]
-    if not line then ns.whisperChain = nil return end
-    chain.waitingSince = GetTime()
-    local ok, err = pcall(RawSend, line, "WHISPER", chain.target)
+    if not line then ns.sendChain = nil return end
+    local ok, err = Send(line, chain.channel, chain.target)
     if not ok then
-        ns.whisperChain = nil
+        ns.sendChain = nil
         ns.Print(ns.ReasonText(err))
         return
     end
     local myIndex = chain.index
-    C_Timer.After(WHISPER_STEP_TIMEOUT, function()
-        local c = ns.whisperChain
+    C_Timer.After(STEP_TIMEOUT, function()
+        local c = ns.sendChain
         if c == chain and c.index == myIndex then
-            -- No confirmation: send everything that's left.
-            ns.whisperChain = nil
-            for i = myIndex + 1, #c.lines do pcall(RawSend, c.lines[i], "WHISPER", c.target) end
+            -- No echo: send everything that's left.
+            ns.sendChain = nil
+            ns.Log("timeout", c.channel, myIndex)
+            for i = myIndex + 1, #c.lines do Send(c.lines[i], c.channel, c.target) end
         end
     end)
 end
 
-function ns.OnWhisperConfirmed()
-    if ns.whisperChain then SendNextWhisper() end
+function ns.OnChatEcho(event, msg)
+    local channel = ECHO_EVENTS[event]
+    if not channel or type(msg) ~= "string" or (issecretvalue and issecretvalue(msg)) then return end
+    local chain = ns.sendChain
+    if not chain or chain.channel ~= channel then return end
+    if msg == chain.lines[chain.index] then
+        ns.Log("echo", channel, msg)
+        SendNext()
+    end
 end
 
 function ns.OnSystemMessage(msg)
-    local chain = ns.whisperChain
-    if not (chain and type(msg) == "string") or (issecretvalue and issecretvalue(msg)) then return end
+    local chain = ns.sendChain
+    if not (chain and chain.channel == "WHISPER" and type(msg) == "string") then return end
+    if issecretvalue and issecretvalue(msg) then return end
     local notFound = ERR_CHAT_PLAYER_NOT_FOUND_S and ERR_CHAT_PLAYER_NOT_FOUND_S:format(chain.target)
     if notFound and msg == notFound then
-        ns.whisperChain = nil -- the game already said why; don't repeat it for every line
+        ns.sendChain = nil -- the game already said why; don't repeat it for every line
         local list = ns.DB().recentWhispers -- a typo'd name shouldn't stay in the menu
         for i = #list, 1, -1 do
             if list[i] == chain.target then table.remove(list, i) end
         end
     end
-end
-
-local function StartWhisperChain(lines, target)
-    ns.whisperChain = { lines = lines, target = target, index = 0 }
-    SendNextWhisper()
 end
 
 -- Send lines to chat. Returns ok, reason.
@@ -224,16 +252,18 @@ function ns.SendLines(lines, channel, target)
     if not c then return false, "channel" end
     if channel == "WHISPER" then
         if not target or target == "" then return false, "channel" end
-        StartWhisperChain(lines, target)
-        return true
     elseif not c.avail() then
         return false, "channel"
     end
-    -- Other channels: all at once, in the same click (Say only works straight from a click).
-    for _, line in ipairs(lines) do
-        local ok, err = pcall(RawSend, line, channel, target)
-        if not ok then return false, err end
+    if c.needsClick then
+        for _, line in ipairs(lines) do
+            local ok, err = Send(line, channel, target)
+            if not ok then return false, err end
+        end
+        return true
     end
+    ns.sendChain = { lines = lines, channel = channel, target = target, index = 0 }
+    SendNext()
     return true
 end
 
@@ -257,6 +287,11 @@ SlashCmdList.DANSMETERSHARE = function(input)
     local cmd, rest = strtrim(input or ""):match("^(%S*)%s*(.-)$")
     cmd = cmd:lower()
     local arg = rest:lower()
+    if cmd == "debug" then
+        ns.Print("last sends (time, what, channel, text); also saved for the author on /reload:")
+        for _, entry in ipairs(ns.DB().log) do print("  " .. entry) end
+        return
+    end
     if cmd == "lines" then
         local n = (arg == "all") and 0 or tonumber(arg)
         if not n or n < 0 then return Help() end
@@ -282,12 +317,15 @@ events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("CHAT_MSG_WHISPER")
 events:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
 events:RegisterEvent("CHAT_MSG_SYSTEM")
+for event in pairs(ns.ECHO_EVENTS) do events:RegisterEvent(event) end
 events:SetScript("OnEvent", function(_, event, msgArg, sender)
     if event == "PLAYER_LOGIN" then
         ns.LoadSettings()
     elseif event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" then
         ns.RememberWhisper(sender)
-        if event == "CHAT_MSG_WHISPER_INFORM" then ns.OnWhisperConfirmed() end
+        if event == "CHAT_MSG_WHISPER_INFORM" then ns.OnChatEcho(event, msgArg) end
+    elseif ns.ECHO_EVENTS[event] then
+        ns.OnChatEcho(event, msgArg)
     elseif event == "CHAT_MSG_SYSTEM" then
         ns.OnSystemMessage(msgArg)
     elseif event == "PLAYER_REGEN_ENABLED" and ns.pending then
