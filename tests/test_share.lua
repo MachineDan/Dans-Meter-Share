@@ -158,12 +158,32 @@ GameTooltip_Hide = NoOp
 C_AddOns = { IsAddOnLoaded = function(n) return n == "Blizzard_DamageMeter" and _G.DamageMeter ~= nil end }
 
 local tickers = {}
-C_Timer = { NewTicker = function(_, fn)
+local timers = {}
+C_Timer = { After = function(sec, fn) timers[#timers + 1] = { at = state.time + sec, fn = fn } end,
+NewTicker = function(_, fn)
     local t = { fn = fn, cancelled = false }
     function t:Cancel() self.cancelled = true end
     tickers[#tickers + 1] = t
     return t
 end }
+-- Advance fake time and run due C_Timer.After callbacks.
+local function Advance(sec)
+    state.time = state.time + sec
+    local due = {}
+    for i = #timers, 1, -1 do
+        if timers[i].at <= state.time then table.insert(due, 1, table.remove(timers, i)) end
+    end
+    for _, t in ipairs(due) do t.fn() end
+end
+-- The game confirming each whisper we sent (one at a time), until nothing new goes out.
+local function ConfirmWhispers()
+    local confirmed = 0
+    while confirmed < #sent do
+        confirmed = confirmed + 1
+        local s = sent[confirmed]
+        if s.chat == "WHISPER" then Fire("CHAT_MSG_WHISPER_INFORM", s.msg, s.to) end
+    end
+end
 local function Tick()
     for _, t in ipairs(tickers) do if not t.cancelled then t.fn() end end
 end
@@ -368,6 +388,46 @@ ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 Eq(sent[1].chat, "WHISPER", "whisper chat type")
 Eq(sent[1].to, "Tanky Bob", "whisper goes to the given name")
 
+-- Whispers go one line at a time, title first, each after the game confirms the previous one
+ns.db.lines = 3
+Reset()
+ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
+Eq(#sent, 1, "only the title goes out before the game confirms it")
+Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "title is the first whisper")
+Fire("CHAT_MSG_WHISPER_INFORM", sent[1].msg, "Tanky Bob")
+Eq(#sent, 2, "next line after the confirmation")
+Eq(sent[2].msg:sub(1, 3), "1. ", "then the first player")
+ConfirmWhispers()
+Eq(#sent, 4, "all lines sent once confirmed")
+Eq(sent[4].msg:sub(1, 3), "3. ", "in order")
+Eq(ns.whisperChain, nil, "chain done")
+
+-- No confirmation: the rest is sent anyway after the timeout
+Reset()
+ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
+Advance(1)
+Eq(#sent, 1, "waits for the confirmation")
+Advance(3)
+Eq(#sent, 4, "sends the rest after the timeout instead of losing it")
+Eq(ns.whisperChain, nil, "chain cleared after the timeout")
+
+-- Player not found: stop instead of erroring once per line
+ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
+Reset()
+ns.ShareWindow(win1, "WHISPER", nil, "Nobody Here")
+Fire("CHAT_MSG_SYSTEM", "No player named 'Nobody Here' is currently playing.")
+Eq(ns.whisperChain, nil, "stops when the player isn't online")
+Advance(5)
+Eq(#sent, 1, "nothing more sent to a player who isn't online")
+Expect(ns.db.recentWhispers[1] ~= "Nobody Here", "a name that isn't online is dropped from recent")
+
+-- Other channels still go out all at once (Say needs the click)
+Reset()
+ns.ShareWindow(win1, "SAY")
+Eq(#sent, 4, "say sends everything in the same click")
+Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "title first in say")
+ns.db.lines = 2
+
 -- Recent whispers: newest first, deduped, capped, filled from chat events too
 Eq(ns.db.recentWhispers[1], "Tanky Bob", "whispered name remembered")
 Fire("CHAT_MSG_WHISPER", "hi", "Healy Ann-Camelot")
@@ -498,10 +558,12 @@ SlashCmdList.DANSMETERSHARE("g")
 Eq(#sent, 6, "/dms g uses the saved line count")
 Reset()
 SlashCmdList.DANSMETERSHARE("w Healy Ann 3")
+ConfirmWhispers()
 Eq(sent[1] and sent[1].to, "Healy Ann", "/dms w name keeps the name's case and spaces")
 Eq(#sent, 4, "/dms w name 3 shares top 3")
 Reset()
 SlashCmdList.DANSMETERSHARE("whisper Tanky Bob")
+ConfirmWhispers()
 Eq(sent[1] and sent[1].to, "Tanky Bob", "/dms whisper name without a count")
 Eq(#sent, 6, "/dms whisper name uses the saved count")
 Reset()
