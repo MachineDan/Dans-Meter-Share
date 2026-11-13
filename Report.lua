@@ -137,19 +137,26 @@ function ns.PrimaryWindow()
     return _G.DamageMeterSessionWindow1
 end
 
--- Share what a window shows. limit nil = the saved "how many" choice.
-function ns.ShareWindow(window, channel, limit)
+-- Share what a window shows. limit nil = the saved "how many" choice. For whispers, target is the
+-- name to whisper; nil means your current target.
+function ns.ShareWindow(window, channel, limit, target)
     if not window then ns.Print(ns.ReasonText("nometer")) return end
     local c = ns.CHANNEL_BY_KEY[channel]
     if not c then return end
-    local target = channel == "WHISPER" and ns.WhisperTarget() or nil
-    if channel == "WHISPER" and not target then
-        ns.Print("target a friendly player to whisper them.")
-        return
-    end
-    if channel ~= "WHISPER" and not c.avail() then
-        ns.Print(ns.ReasonText("channel"))
-        return
+    if channel == "WHISPER" then
+        target = ns.CleanName(target) or ns.WhisperTarget()
+        if not target then
+            ns.Print("type a name or target a friendly player to whisper them.")
+            return
+        end
+        ns.RememberWhisper(target)
+        ns.DB().lastWhisper = target
+    else
+        target = nil
+        if not c.avail() then
+            ns.Print(ns.ReasonText("channel"))
+            return
+        end
     end
     ns.DB().lastChannel = channel
 

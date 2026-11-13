@@ -142,6 +142,11 @@ strtrim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 local printed = {}
 print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
 SlashCmdList = {}
+StaticPopupDialogs = {}
+local popup = { shown = nil }
+StaticPopup_Show = function(which, _, _, data) popup.shown, popup.data = which, data end
+GameTooltip_SetTitle = function(tooltip, text) tooltip.title = text end
+Ambiguate = function(name) return (name:gsub("%-Camelot$", "")) end
 GameTooltip = NewFrame("GameTooltip")
 GameTooltip_Hide = NoOp
 C_AddOns = { IsAddOnLoaded = function(n) return n == "Blizzard_DamageMeter" and _G.DamageMeter ~= nil end }
@@ -164,8 +169,10 @@ function NewDesc()
     function d:CreateTitle(text) local i = { kind = "title", text = text } self.items[#self.items + 1] = i return i end
     function d:CreateDivider() self.items[#self.items + 1] = { kind = "divider" } end
     function d:CreateButton(text, fn)
-        local i = { kind = "button", text = text, fn = fn, enabled = true }
+        local i = NewDesc()
+        i.kind, i.text, i.fn, i.enabled = "button", text, fn, true
         function i:SetEnabled(on) self.enabled = on end
+        function i:SetTooltip(f) self.tooltip = f end
         self.items[#self.items + 1] = i
         return i
     end
@@ -178,8 +185,8 @@ function NewDesc()
 end
 local atlases = { ["chatframe-button-icon-TTS"] = true }
 C_Texture = { GetAtlasInfo = function(a) return atlases[a] and {} or nil end }
-local function MenuItem(text)
-    for _, i in ipairs(lastMenu.items) do if i.text == text then return i end end
+local function MenuItem(text, menu)
+    for _, i in ipairs((menu or lastMenu).items) do if i.text == text then return i end end
 end
 
 -- Fake Blizzard damage meter windows -----------------------------------------------------------------
@@ -271,7 +278,8 @@ Eq(MenuItem("Party").enabled, true, "party enabled in a party")
 Eq(MenuItem("Raid").enabled, false, "raid disabled outside a raid")
 Eq(MenuItem("Instance").enabled, false, "instance disabled outside an instance group")
 Eq(MenuItem("Guild").enabled, true, "guild enabled in a guild")
-Eq(MenuItem("Whisper (target a player)").enabled, false, "whisper disabled without a target")
+Eq(MenuItem("Whisper target").enabled, false, "whisper target disabled without a target")
+Expect(MenuItem("Whisper") ~= nil, "whisper submenu always there")
 Expect(MenuItem("Top 5").isSel(), "top 5 is the default")
 MenuItem("Top 3").setSel()
 Eq(ns.db.lines, 3, "choosing top 3 saves it")
@@ -341,15 +349,68 @@ Eq(sent[2].msg, "1. Healy Dan 2 (67%)", "interrupts count and share")
 sources = saved
 win2.meterType = Enum.DamageMeterType.Dps
 
--- Whisper to the target uses the full Forever name
+-- Whisper target: fixed label, full Forever name in the tooltip and the whisper
 state.target = { "Tanky", "Bob" }
 Click(b1)
-Expect(MenuItem("Whisper Tanky Bob") and MenuItem("Whisper Tanky Bob").enabled, "whisper shows the target's full name")
+local wt = MenuItem("Whisper target")
+Expect(wt and wt.enabled, "whisper target enabled with a friendly player targeted")
+local tip = {}
+wt.tooltip(tip)
+Eq(tip.title, "Tanky Bob", "tooltip shows the target's full name")
 Reset()
-MenuItem("Whisper Tanky Bob").fn()
+wt.fn()
 Eq(sent[1].chat, "WHISPER", "whisper chat type")
 Eq(sent[1].to, "Tanky Bob", "whisper goes to the full name")
 state.target = nil
+
+-- Recent whispers: newest first, deduped, capped, filled from chat events too
+Eq(ns.db.recentWhispers[1], "Tanky Bob", "whispered name remembered")
+Fire("CHAT_MSG_WHISPER", "hi", "Healy Ann-Camelot")
+Fire("CHAT_MSG_WHISPER_INFORM", "yo", "Tanky Bob")
+Eq(ns.db.recentWhispers[1], "Tanky Bob", "re-whispered name moves to the top")
+Eq(ns.db.recentWhispers[2], "Healy Ann", "incoming whisper remembered, own realm dropped")
+Eq(#ns.db.recentWhispers, 2, "no duplicates")
+Fire("CHAT_MSG_WHISPER", "secret", SECRET)
+Eq(#ns.db.recentWhispers, 2, "hidden sender names are ignored")
+for i = 1, 8 do Fire("CHAT_MSG_WHISPER", "x", "Person" .. i) end
+Eq(#ns.db.recentWhispers, ns.MAX_RECENT_WHISPERS, "recent list capped")
+Eq(ns.db.recentWhispers[1], "Person8", "newest first")
+
+-- Submenu lists recent names (shortened if very long) and a type-a-name entry
+Fire("CHAT_MSG_WHISPER", "x", "Averyveryverylongname Withanevenlongersurname")
+Click(b1)
+local sub = MenuItem("Whisper")
+Expect(MenuItem("Person8", sub) ~= nil, "recent name in the whisper submenu")
+local long = sub.items[1]
+Expect(#long.text <= 22 and long.text:sub(-3) == "...", "long name shortened in the menu: " .. long.text)
+Reset()
+long.fn()
+Eq(sent[1].to, "Averyveryverylongname Withanevenlongersurname", "shortened entry still whispers the full name")
+Reset()
+MenuItem("Person8", sub).fn()
+Eq(sent[1].to, "Person8", "recent entry whispers that person")
+MenuItem("Type a name...", sub).fn()
+Eq(popup.shown, "DANSMETERSHARE_WHISPER", "type a name opens the name box")
+local dlg = StaticPopupDialogs.DANSMETERSHARE_WHISPER
+local box = { text = "  Healy Ann  " }
+function box:GetText() return self.text end
+local dialog = { GetEditBox = function() return box end }
+Reset()
+dlg.OnAccept(dialog, popup.data)
+Eq(sent[1] and sent[1].to, "Healy Ann", "typed name whispered (trimmed)")
+Eq(ns.db.recentWhispers[1], "Healy Ann", "typed name goes to the top of recent")
+box.text = "   "
+Reset()
+dlg.OnAccept(dialog, popup.data)
+Eq(#sent, 0, "empty name sends nothing")
+
+-- Shift-click repeats the whisper to the same person, even without a target
+ns.db.lines = 2
+state.shift = true
+Reset()
+Click(b1)
+Eq(sent[1] and sent[1].to, "Healy Ann", "shift-click whispers the last person again")
+state.shift = false
 
 -- Empty meter
 local before = sources
@@ -430,6 +491,17 @@ Eq(sent[1].chat, "PARTY", "/dms p goes to party")
 Reset()
 SlashCmdList.DANSMETERSHARE("g")
 Eq(#sent, 6, "/dms g uses the saved line count")
+Reset()
+SlashCmdList.DANSMETERSHARE("w Healy Ann 3")
+Eq(sent[1] and sent[1].to, "Healy Ann", "/dms w name keeps the name's case and spaces")
+Eq(#sent, 4, "/dms w name 3 shares top 3")
+Reset()
+SlashCmdList.DANSMETERSHARE("whisper Tanky Bob")
+Eq(sent[1] and sent[1].to, "Tanky Bob", "/dms whisper name without a count")
+Eq(#sent, 6, "/dms whisper name uses the saved count")
+Reset()
+SlashCmdList.DANSMETERSHARE("w")
+Eq(#sent, 0, "/dms w with no name and no target sends nothing")
 Reset()
 SlashCmdList.DANSMETERSHARE("")
 Expect(#printed > 0 and #sent == 0, "/dms alone prints help")

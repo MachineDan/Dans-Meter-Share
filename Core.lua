@@ -5,7 +5,8 @@ local _, ns = ...
 ns.TITLE = "Dan's Meter Share"
 ns.LINE_CHOICES = { 3, 5, 10, 0 } -- 0 = everyone
 ns.MAX_LINES = 40                 -- "everyone" still stops here so a 40-man raid can't flood chat
-ns.DEFAULTS = { lines = 5, lastChannel = nil }
+ns.DEFAULTS = { lines = 5, lastChannel = nil, lastWhisper = nil }
+ns.MAX_RECENT_WHISPERS = 5
 
 function ns.Print(msg)
     print("|cff00ccffDan's Meter Share:|r " .. msg)
@@ -18,6 +19,7 @@ function ns.LoadSettings()
         if db[k] == nil then db[k] = v end
     end
     if type(db.lines) ~= "number" or db.lines < 0 then db.lines = ns.DEFAULTS.lines end
+    if type(db.recentWhispers) ~= "table" then db.recentWhispers = {} end
     ns.db = db
 end
 
@@ -43,8 +45,9 @@ ns.CHANNELS = {
       avail = function() return IsInGuild() end },
     { key = "SAY", label = SAY or "Say", needsClick = true,
       avail = function() return true end },
+    -- Whisper needs a name: the menu offers your target, people you whispered lately, or typing one.
     { key = "WHISPER", label = WHISPER or "Whisper",
-      avail = function() return ns.WhisperTarget() ~= nil end },
+      avail = function() return true end },
 }
 ns.CHANNEL_BY_KEY = {}
 for _, c in ipairs(ns.CHANNELS) do ns.CHANNEL_BY_KEY[c.key] = c end
@@ -69,6 +72,59 @@ function ns.WhisperTarget()
         and UnitIsFriend("player", "target") then
         return ns.FullUnitName("target")
     end
+end
+
+-- People you whispered (or who whispered you) lately, newest first. The menu lists these so you
+-- don't have to target someone to whisper them.
+local function CleanName(name)
+    if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return nil end
+    name = strtrim(name)
+    if name == "" then return nil end
+    if Ambiguate then name = Ambiguate(name, "none") end -- drop "-Realm" for people on your realm
+    return name
+end
+ns.CleanName = CleanName
+
+function ns.RememberWhisper(name)
+    name = CleanName(name)
+    if not name then return end
+    local list = ns.DB().recentWhispers
+    for i = #list, 1, -1 do
+        if list[i]:lower() == name:lower() then table.remove(list, i) end
+    end
+    table.insert(list, 1, name)
+    while #list > ns.MAX_RECENT_WHISPERS do table.remove(list) end
+end
+
+-- "Type a name" box, with the game's own name auto-complete (online players, like /w).
+StaticPopupDialogs["DANSMETERSHARE_WHISPER"] = {
+    text = "Whisper the meter to:",
+    button1 = ACCEPT or "Accept",
+    button2 = CANCEL or "Cancel",
+    hasEditBox = 1,
+    maxLetters = 12 + 1 + 64,
+    autoCompleteSource = C_AutoComplete and C_AutoComplete.GetAutoCompleteResults or nil,
+    autoCompleteArgs = AUTOCOMPLETE_LIST and AUTOCOMPLETE_LIST.WHISPER
+        and { AUTOCOMPLETE_LIST.WHISPER.include, AUTOCOMPLETE_LIST.WHISPER.exclude } or nil,
+    OnAccept = function(dialog, data)
+        local name = CleanName(dialog:GetEditBox():GetText())
+        if name and data then ns.ShareWindow(data.window, "WHISPER", nil, name) end
+    end,
+    OnShow = function(dialog) dialog:GetEditBox():SetFocus() end,
+    OnHide = function(dialog) dialog:GetEditBox():SetText("") end,
+    EditBoxOnEnterPressed = function(editBox, data)
+        local name = CleanName(editBox:GetText())
+        editBox:GetParent():Hide()
+        if name and data then ns.ShareWindow(data.window, "WHISPER", nil, name) end
+    end,
+    EditBoxOnEscapePressed = function(editBox) editBox:GetParent():Hide() end,
+    timeout = 0,
+    whileDead = 1,
+    hideOnEscape = 1,
+}
+
+function ns.AskWhisperName(window)
+    StaticPopup_Show("DANSMETERSHARE_WHISPER", nil, nil, { window = window })
 end
 
 local function RawSend(msg, chatType, target)
@@ -156,7 +212,8 @@ local ALIASES = {
 
 local function Help()
     ns.Print("click the speech bubble on the damage meter to share it. Shift-click shares again in the last channel.")
-    print("  /dms party|raid|instance|guild|say|whisper [lines]  - share the main meter window")
+    print("  /dms party|raid|instance|guild|say [lines]  - share the main meter window")
+    print("  /dms whisper [name] [lines]  - whisper it (no name = your target)")
     print("  /dms lines 3|5|10|all  - how many players to share (now: "
         .. (ns.DB().lines == 0 and "all" or ns.DB().lines) .. ")")
 end
@@ -164,12 +221,20 @@ end
 SLASH_DANSMETERSHARE1 = "/dms"
 SLASH_DANSMETERSHARE2 = "/metershare"
 SlashCmdList.DANSMETERSHARE = function(input)
-    local cmd, arg = strtrim(input or ""):lower():match("^(%S*)%s*(.-)$")
+    local cmd, rest = strtrim(input or ""):match("^(%S*)%s*(.-)$")
+    cmd = cmd:lower()
+    local arg = rest:lower()
     if cmd == "lines" then
         local n = (arg == "all") and 0 or tonumber(arg)
         if not n or n < 0 then return Help() end
         ns.DB().lines = math.floor(n)
         ns.Print("sharing " .. (n == 0 and "everyone" or ("the top " .. ns.DB().lines)) .. ".")
+    elseif ALIASES[cmd] == "WHISPER" then
+        -- /dms w [name] [lines]: a trailing number or "all" is the line count, the rest is the name.
+        local name, count = rest:match("^(.-)%s*(%S*)$")
+        local n = (count:lower() == "all") and 0 or tonumber(count)
+        if not n then name = rest end
+        ns.ShareWindow(ns.PrimaryWindow(), "WHISPER", n, name ~= "" and name or nil)
     elseif ALIASES[cmd] then
         local n = (arg == "all") and 0 or tonumber(arg)
         ns.ShareWindow(ns.PrimaryWindow(), ALIASES[cmd], n)
@@ -181,9 +246,13 @@ end
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
-events:SetScript("OnEvent", function(_, event)
+events:RegisterEvent("CHAT_MSG_WHISPER")
+events:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
+events:SetScript("OnEvent", function(_, event, _, sender)
     if event == "PLAYER_LOGIN" then
         ns.LoadSettings()
+    elseif event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" then
+        ns.RememberWhisper(sender)
     elseif event == "PLAYER_REGEN_ENABLED" and ns.pending then
         ns.TryPending()
     end

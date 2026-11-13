@@ -30,17 +30,37 @@ local function LinesLabel(n)
     return n == 0 and (ALL or "All") or ("Top " .. n)
 end
 
+-- Keep very long names from stretching the submenu.
+local MAX_NAME = 22
+local function ShortName(name)
+    if #name <= MAX_NAME then return name end
+    return name:sub(1, MAX_NAME - 3) .. "..."
+end
+
 local function BuildMenu(button, root)
     local window = button.window
     root:CreateTitle("Share in chat")
     for _, c in ipairs(ns.CHANNELS) do
-        local label = c.label
         if c.key == "WHISPER" then
+            -- Fixed labels so long names never stretch the menu; the name is in the tooltip/submenu.
             local who = ns.WhisperTarget()
-            label = who and (label .. " " .. who) or (label .. " (target a player)")
+            local item = root:CreateButton("Whisper target", function() ns.ShareWindow(window, "WHISPER", nil, who) end)
+            item:SetEnabled(who ~= nil)
+            if item.SetTooltip then
+                item:SetTooltip(function(tooltip)
+                    GameTooltip_SetTitle(tooltip, who or "Target a friendly player first")
+                end)
+            end
+            local sub = root:CreateButton(c.label)
+            for _, name in ipairs(ns.DB().recentWhispers) do
+                sub:CreateButton(ShortName(name), function() ns.ShareWindow(window, "WHISPER", nil, name) end)
+            end
+            if #ns.DB().recentWhispers > 0 then sub:CreateDivider() end
+            sub:CreateButton("Type a name...", function() ns.AskWhisperName(window) end)
+        else
+            local item = root:CreateButton(c.label, function() ns.ShareWindow(window, c.key) end)
+            item:SetEnabled(c.avail())
         end
-        local item = root:CreateButton(label, function() ns.ShareWindow(window, c.key) end)
-        item:SetEnabled(c.avail())
     end
     root:CreateDivider()
     root:CreateTitle("How many")
@@ -57,7 +77,7 @@ local function OnMouseDown(button)
     local last = ns.DB().lastChannel
     local c = last and ns.CHANNEL_BY_KEY[last]
     if c and c.avail() then
-        ns.ShareWindow(button.window, last)
+        ns.ShareWindow(button.window, last, nil, last == "WHISPER" and ns.DB().lastWhisper or nil)
     else
         ns.Print("pick a channel first: click the button.")
     end
@@ -70,7 +90,7 @@ local function OnEnter(button)
     GameTooltip:AddLine("Click to pick a channel. " .. LinesLabel(ns.DB().lines) .. " players.", 1, 1, 1, true)
     local last = ns.DB().lastChannel
     if last and ns.CHANNEL_BY_KEY[last] then
-        GameTooltip:AddLine("Shift-click: share in " .. ns.ChannelText(last, ns.WhisperTarget() or "your target")
+        GameTooltip:AddLine("Shift-click: share in " .. ns.ChannelText(last, ns.DB().lastWhisper or "your target")
             .. " again.", 1, 1, 1, true)
     end
     GameTooltip:Show()
