@@ -1,54 +1,70 @@
 -- Dan's Meter Share: the share button in each damage meter window's header.
 --
--- The button is our own frame, parented to Blizzard's window and placed left of its session
--- dropdown. Blizzard's frames get nothing written into them: we keep our buttons in a local table,
+-- The button is our own frame (Blizzard's own dropdown template), parented to Blizzard's window
+-- and placed left of its session dropdown. Blizzard's frames get nothing written into them: we keep our buttons in a local table,
 -- only move the meter-type label's right edge so it doesn't run under the button, and hook with
 -- hooksecurefunc. That keeps the meter itself untainted, so it keeps working in combat.
 local _, ns = ...
 
 local buttons = {} -- [window] = button
-local ICON = "Interface\\ChatFrame\\UI-ChatConversationIcon"
+
+-- Speech-bubble icon inside the button. Atlases are checked at runtime; the file texture is the
+-- fallback because it's been in the game forever.
+local ICON_ATLASES = { "chatframe-button-icon-TTS", "chatframe-button-icon-voicechat" }
+local ICON_FILE = "Interface\\ChatFrame\\UI-ChatConversationIcon"
+
+local function SetIcon(texture)
+    if C_Texture and C_Texture.GetAtlasInfo then
+        for _, atlas in ipairs(ICON_ATLASES) do
+            if C_Texture.GetAtlasInfo(atlas) then
+                texture:SetAtlas(atlas)
+                return atlas
+            end
+        end
+    end
+    texture:SetTexture(ICON_FILE)
+    return ICON_FILE
+end
 
 local function LinesLabel(n)
     return n == 0 and (ALL or "All") or ("Top " .. n)
 end
 
-local function OpenMenu(button)
+local function BuildMenu(button, root)
     local window = button.window
-    MenuUtil.CreateContextMenu(button, function(_, root)
-        root:CreateTitle("Share in chat")
-        for _, c in ipairs(ns.CHANNELS) do
-            local label = c.label
-            if c.key == "WHISPER" then
-                local who = ns.WhisperTarget()
-                label = who and (label .. " " .. who) or (label .. " (target a player)")
-            end
-            local item = root:CreateButton(label, function() ns.ShareWindow(window, c.key) end)
-            item:SetEnabled(c.avail())
+    root:CreateTitle("Share in chat")
+    for _, c in ipairs(ns.CHANNELS) do
+        local label = c.label
+        if c.key == "WHISPER" then
+            local who = ns.WhisperTarget()
+            label = who and (label .. " " .. who) or (label .. " (target a player)")
         end
-        root:CreateDivider()
-        root:CreateTitle("How many")
-        for _, n in ipairs(ns.LINE_CHOICES) do
-            root:CreateRadio(LinesLabel(n),
-                function() return ns.DB().lines == n end,
-                function() ns.DB().lines = n end, n)
-        end
-    end)
+        local item = root:CreateButton(label, function() ns.ShareWindow(window, c.key) end)
+        item:SetEnabled(c.avail())
+    end
+    root:CreateDivider()
+    root:CreateTitle("How many")
+    for _, n in ipairs(ns.LINE_CHOICES) do
+        root:CreateRadio(LinesLabel(n),
+            function() return ns.DB().lines == n end,
+            function() ns.DB().lines = n end, n)
+    end
 end
 
-local function OnClick(button)
-    if IsShiftKeyDown() then
-        local last = ns.DB().lastChannel
-        local c = last and ns.CHANNEL_BY_KEY[last]
-        if c and c.avail() then
-            ns.ShareWindow(button.window, last)
-            return
-        end
+-- Blizzard's dropdown ignores shift-clicks, so shift-click is free for "share again".
+local function OnMouseDown(button)
+    if not IsShiftKeyDown() then return end
+    local last = ns.DB().lastChannel
+    local c = last and ns.CHANNEL_BY_KEY[last]
+    if c and c.avail() then
+        ns.ShareWindow(button.window, last)
+    else
+        ns.Print("pick a channel first: click the button.")
     end
-    OpenMenu(button)
 end
 
 local function OnEnter(button)
+    if button.IsMenuOpen and button:IsMenuOpen() then return end
     GameTooltip:SetOwner(button, "ANCHOR_TOP")
     GameTooltip:SetText("Share in chat")
     GameTooltip:AddLine("Click to pick a channel. " .. LinesLabel(ns.DB().lines) .. " players.", 1, 1, 1, true)
@@ -67,27 +83,35 @@ local function SyncInteractive(window)
     end
 end
 
+-- Same template, height and spacing as the session dropdown ("C"/"O") right next to it, so it
+-- gets the same box, hover, pressed and open looks; our icon replaces the text.
 function ns.AttachButton(window)
-    if not window or buttons[window] or not window.SessionDropdown then return end
+    local session = window and window.SessionDropdown
+    if not session or buttons[window] then return end
 
-    local button = CreateFrame("Button", nil, window)
+    local button = CreateFrame("DropdownButton", nil, window, "WowStyle2DropdownTemplate")
     button.window = window
     buttons[window] = button
-    button:SetSize(18, 18)
-    button:SetPoint("RIGHT", window.SessionDropdown, "LEFT", -3, 0)
-    button:SetFrameLevel(window.SessionDropdown:GetFrameLevel())
-    button:SetNormalTexture(ICON)
-    button:SetPushedTexture(ICON)
-    button:GetPushedTexture():SetVertexColor(0.7, 0.7, 0.7)
-    button:SetHighlightTexture(ICON, "ADD")
-    button:GetHighlightTexture():SetAlpha(0.4)
-    button:SetScript("OnClick", OnClick)
-    button:SetScript("OnEnter", OnEnter)
-    button:SetScript("OnLeave", GameTooltip_Hide)
+    button:SetSize(24, session:GetHeight() > 0 and session:GetHeight() or 18)
+    button:SetPoint("RIGHT", session, "LEFT", -2, 0)
+    if button.Text then button.Text:Hide() end
+
+    local icon = button:CreateTexture(nil, "OVERLAY")
+    icon:SetSize(14, 14)
+    icon:SetPoint("CENTER", 0, 0)
+    SetIcon(icon)
+    button.Icon = icon
+    -- Nudge the icon when pressed, like Blizzard does with the dropdown's text.
+    if button.SetDisplacedRegions then button:SetDisplacedRegions(2, -1, icon) end
+
+    button:SetupMenu(BuildMenu)
+    button:HookScript("OnMouseDown", OnMouseDown)
+    button:HookScript("OnEnter", OnEnter)
+    button:HookScript("OnLeave", GameTooltip_Hide)
 
     -- The meter-type label stretches to the session dropdown; end it at our button instead.
     local typeName = window.DamageMeterTypeDropdown and window.DamageMeterTypeDropdown.TypeName
-    if typeName then typeName:SetPoint("RIGHT", button, "LEFT", -3, 0) end
+    if typeName then typeName:SetPoint("RIGHT", button, "LEFT", -5, 0) end
 
     if window.SetNonInteractive then hooksecurefunc(window, "SetNonInteractive", SyncInteractive) end
     SyncInteractive(window)

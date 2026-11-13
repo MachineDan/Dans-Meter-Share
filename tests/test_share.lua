@@ -20,6 +20,17 @@ function FrameMethods:SetPoint(p, rel, rp, x, y) self.points[p] = { rel, rp, x, 
 function FrameMethods:EnableMouse(on) self.mouse = on end
 function FrameMethods:GetFrameLevel() return self.level or 1 end
 function FrameMethods:SetFrameLevel(l) self.level = l end
+function FrameMethods:GetHeight() return self.height or 18 end
+function FrameMethods:SetSize(w, h) self.width, self.height = w, h end
+function FrameMethods:SetupMenu(gen) self.menuGen = gen end
+function FrameMethods:HookScript(name, fn)
+    local old = self.scripts[name]
+    self.scripts[name] = function(...) if old then old(...) end fn(...) end
+end
+function FrameMethods:Hide() self.hidden = true end
+function FrameMethods:SetAtlas(a) self.atlas = a end
+function FrameMethods:SetTexture(t) self.texture = t end
+function FrameMethods:CreateTexture() return NewFrame() end
 local function NoOp() end
 local Texture = setmetatable({}, { __index = function() return NoOp end })
 function FrameMethods:GetPushedTexture() return Texture end
@@ -28,15 +39,16 @@ local FrameMeta = { __index = function(_, k)
     if FrameMethods[k] then return FrameMethods[k] end
     if k:match("^%u") then return NoOp end
 end }
-local function NewFrame(name)
+function NewFrame(name)
     local f = setmetatable({ scripts = {}, events = {}, points = {}, name = name }, FrameMeta)
     frames[#frames + 1] = f
     if name then _G[name] = f end
     return f
 end
-CreateFrame = function(_, name, parent)
+CreateFrame = function(kind, name, parent, template)
     local f = NewFrame(name)
-    f.parent = parent
+    f.parent, f.kind, f.template = parent, kind, template
+    if template then f.Text = NewFrame() end
     return f
 end
 local function Fire(event, ...)
@@ -146,7 +158,7 @@ end
 
 -- Fake menu: record what the generator builds ------------------------------------------------------
 local lastMenu
-local function NewDesc()
+function NewDesc()
     local d = { items = {} }
     function d:CreateTitle(text) local i = { kind = "title", text = text } self.items[#self.items + 1] = i return i end
     function d:CreateDivider() self.items[#self.items + 1] = { kind = "divider" } end
@@ -163,7 +175,8 @@ local function NewDesc()
     end
     return d
 end
-MenuUtil = { CreateContextMenu = function(owner, gen) lastMenu = NewDesc() gen(owner, lastMenu) end }
+local atlases = { ["chatframe-button-icon-TTS"] = true }
+C_Texture = { GetAtlasInfo = function(a) return atlases[a] and {} or nil end }
 local function MenuItem(text)
     for _, i in ipairs(lastMenu.items) do if i.text == text then return i end end
 end
@@ -199,7 +212,15 @@ Fire("PLAYER_LOGIN")
 local function ButtonFor(window)
     for _, f in ipairs(frames) do if f.window == window then return f end end
 end
-local function Click(button) button.scripts.OnClick(button) end
+-- A click on a DropdownButton: shift-clicks go to OnMouseDown only (Blizzard's dropdown ignores
+-- them); plain clicks build the menu from the generator given to SetupMenu.
+local function Click(button)
+    if button.scripts.OnMouseDown then button.scripts.OnMouseDown(button, "LeftButton") end
+    if not state.shift then
+        lastMenu = NewDesc()
+        button.menuGen(button, lastMenu)
+    end
+end
 local function Reset() sent = {} printed = {} end
 
 -- Number formatting -------------------------------------------------------------------------------
@@ -216,6 +237,11 @@ local b1 = ButtonFor(win1)
 Expect(b1 ~= nil, "main window gets a share button")
 Expect(b1 and b1.points.RIGHT and b1.points.RIGHT[1] == win1.SessionDropdown, "button sits left of the session dropdown")
 Expect(win1.DamageMeterTypeDropdown.TypeName.points.RIGHT[1] == b1, "type label ends at the button")
+Eq(b1 and b1.kind, "DropdownButton", "button is a dropdown like its neighbours")
+Eq(b1 and b1.template, "WowStyle2DropdownTemplate", "same template as the session dropdown")
+Eq(b1 and b1.height, 18, "same height as the session dropdown")
+Expect(b1 and b1.Text.hidden, "template text hidden; the icon replaces it")
+Eq(b1 and b1.Icon.atlas, "chatframe-button-icon-TTS", "icon uses the chat atlas when it exists")
 for k in pairs(win1) do
     Expect(type(k) ~= "string" or not k:match("^Dans"), "nothing of ours written into Blizzard's window: " .. tostring(k))
 end

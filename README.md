@@ -1,7 +1,8 @@
 # Dan's Meter Share
 
 Adds a share button to WoW Forever's built-in damage meter. Blizzard's meter stays exactly as it is;
-you just get a small speech bubble in each meter window's header, left of the session dropdown.
+you just get a share button in each meter window's header, left of the session dropdown and styled
+like it.
 
 ## Features
 
