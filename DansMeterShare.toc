@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Dan's Meter Share
+## Notes: Adds a share button to Blizzard's damage meter: post the top 3, 5, 10 or everyone to party, raid, instance, guild, say or a whisper.
+## Author: Daniel
+## Version: 1.0.0
+## IconTexture: Interface\Icons\INV_Misc_Note_02
+## Category: Combat
+## Category-deDE: Kampf
+## Category-frFR: Combat
+## Category-esES: Combate
+## Category-esMX: Combate
+## SavedVariables: DansMeterShareDB
+
+Core.lua
+Report.lua
+Button.lua

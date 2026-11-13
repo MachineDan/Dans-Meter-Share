@@ -1,0 +1,418 @@
+-- Offline checks for Dan's Meter Share with a fake WoW API.
+-- Run from the repo root: luajit tests/test_share.lua
+local failures, checks = 0, 0
+local function Expect(cond, msg)
+    checks = checks + 1
+    if not cond then
+        failures = failures + 1
+        io.write("FAIL " .. msg .. "\n")
+    end
+end
+local function Eq(a, b, msg) Expect(a == b, msg .. ": expected [" .. tostring(b) .. "] got [" .. tostring(a) .. "]") end
+
+-- Fake frames ----------------------------------------------------------------------------------
+local frames = {}
+local FrameMethods = {}
+function FrameMethods:SetScript(name, fn) self.scripts[name] = fn end
+function FrameMethods:GetScript(name) return self.scripts[name] end
+function FrameMethods:RegisterEvent(e) self.events[e] = true end
+function FrameMethods:SetPoint(p, rel, rp, x, y) self.points[p] = { rel, rp, x, y } end
+function FrameMethods:EnableMouse(on) self.mouse = on end
+function FrameMethods:GetFrameLevel() return self.level or 1 end
+function FrameMethods:SetFrameLevel(l) self.level = l end
+local function NoOp() end
+local Texture = setmetatable({}, { __index = function() return NoOp end })
+function FrameMethods:GetPushedTexture() return Texture end
+function FrameMethods:GetHighlightTexture() return Texture end
+local FrameMeta = { __index = function(_, k)
+    if FrameMethods[k] then return FrameMethods[k] end
+    if k:match("^%u") then return NoOp end
+end }
+local function NewFrame(name)
+    local f = setmetatable({ scripts = {}, events = {}, points = {}, name = name }, FrameMeta)
+    frames[#frames + 1] = f
+    if name then _G[name] = f end
+    return f
+end
+CreateFrame = function(_, name, parent)
+    local f = NewFrame(name)
+    f.parent = parent
+    return f
+end
+local function Fire(event, ...)
+    for _, f in ipairs(frames) do
+        if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
+    end
+end
+
+-- Secure hooks: run the original, then the hook ---------------------------------------------------
+hooksecurefunc = function(tbl, method, hook)
+    local orig = tbl[method]
+    tbl[method] = function(...)
+        local r = { orig(...) }
+        hook(...)
+        return unpack(r)
+    end
+end
+
+-- Fake game state ---------------------------------------------------------------------------------
+local state = {
+    combat = false, lockdown = false, secret = false, raid = false, party = true, instance = false,
+    guild = true, shift = false, target = nil, time = 100,
+}
+Enum = {
+    DamageMeterType = { DamageDone = 0, Dps = 1, HealingDone = 2, Hps = 3, Absorbs = 4, Interrupts = 5,
+        Dispels = 6, DamageTaken = 7, AvoidableDamageTaken = 8, Deaths = 9, EnemyDamageTaken = 10 },
+    DamageMeterSessionType = { Overall = 0, Current = 1, Expired = 2 },
+}
+DAMAGE_METER_TYPE_DAMAGE_DONE = "Damage Done"
+DAMAGE_METER_TYPE_DPS = "DPS"
+DAMAGE_METER_TYPE_DEATHS = "Deaths"
+DAMAGE_METER_TYPE_INTERRUPTS = "Interrupts"
+DAMAGE_METER_CURRENT_SESSION = "Current Fight"
+DAMAGE_METER_OVERALL_SESSION = "Overall"
+DAMAGE_METER_COMBAT_NUMBER = "Combat %d"
+PARTY, RAID, GUILD, SAY, WHISPER, INSTANCE_CHAT = "Party", "Raid", "Guild", "Say", "Whisper", "Instance"
+LE_PARTY_CATEGORY_HOME, LE_PARTY_CATEGORY_INSTANCE = 1, 2
+WOW_PROJECT_CAMELOT, WOW_PROJECT_ID = 99, 99
+Constants = { CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = " " } }
+
+local SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
+issecretvalue = function(v) return v == SECRET end
+local function S(v) if state.secret then return SECRET end return v end
+
+local sources = {
+    { name = "Healy Dan", totalAmount = 1234567, amountPerSecond = 12100, isLocalPlayer = true },
+    { name = "Tanky Bob", totalAmount = 980400, amountPerSecond = 9600 },
+    { name = "Zap|Mage", totalAmount = 600000, amountPerSecond = 5900 },
+    { name = "Fourth", totalAmount = 400000, amountPerSecond = 3900 },
+    { name = "Fifth", totalAmount = 300000, amountPerSecond = 2900 },
+    { name = "Sixth", totalAmount = 120000, amountPerSecond = 1200 },
+}
+local function SessionData()
+    local out, total = {}, 0
+    for i, s in ipairs(sources) do
+        total = total + s.totalAmount
+        out[i] = { name = S(s.name), totalAmount = S(s.totalAmount), amountPerSecond = S(s.amountPerSecond) }
+    end
+    return { combatSources = out, totalAmount = S(total), maxAmount = S(sources[1] and sources[1].totalAmount or 0),
+        durationSeconds = 102 }
+end
+local fetched = {}
+C_DamageMeter = {
+    GetCombatSessionFromType = function(st, t) fetched[#fetched + 1] = { "type", st, t } return SessionData() end,
+    GetCombatSessionFromID = function(id, t) fetched[#fetched + 1] = { "id", id, t } return SessionData() end,
+    GetSessionDurationSeconds = function() return 102 end,
+    GetAvailableCombatSessions = function() return { { sessionID = 7, name = "Hogger", durationSeconds = 30 } } end,
+}
+
+local sent = {}
+C_ChatInfo = {
+    SendChatMessage = function(msg, chatType, _, target) sent[#sent + 1] = { msg = msg, chat = chatType, to = target } end,
+    InChatMessagingLockdown = function() return state.lockdown end,
+}
+InCombatLockdown = function() return state.combat end
+IsInGroup = function(cat) if cat == LE_PARTY_CATEGORY_INSTANCE then return state.instance end return state.party end
+IsInRaid = function() return state.raid end
+IsInGuild = function() return state.guild end
+IsShiftKeyDown = function() return state.shift end
+UnitExists = function(u) return u == "target" and state.target ~= nil end
+UnitIsPlayer = function() return true end
+UnitIsUnit = function() return false end
+UnitIsFriend = function() return true end
+UnitName = function(u)
+    if u == "target" and state.target then return state.target[1], state.target[2] end
+    return "Healy", "Dan"
+end
+GetTime = function() return state.time end
+strtrim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+local printed = {}
+print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
+SlashCmdList = {}
+GameTooltip = NewFrame("GameTooltip")
+GameTooltip_Hide = NoOp
+C_AddOns = { IsAddOnLoaded = function(n) return n == "Blizzard_DamageMeter" and _G.DamageMeter ~= nil end }
+
+local tickers = {}
+C_Timer = { NewTicker = function(_, fn)
+    local t = { fn = fn, cancelled = false }
+    function t:Cancel() self.cancelled = true end
+    tickers[#tickers + 1] = t
+    return t
+end }
+local function Tick()
+    for _, t in ipairs(tickers) do if not t.cancelled then t.fn() end end
+end
+
+-- Fake menu: record what the generator builds ------------------------------------------------------
+local lastMenu
+local function NewDesc()
+    local d = { items = {} }
+    function d:CreateTitle(text) local i = { kind = "title", text = text } self.items[#self.items + 1] = i return i end
+    function d:CreateDivider() self.items[#self.items + 1] = { kind = "divider" } end
+    function d:CreateButton(text, fn)
+        local i = { kind = "button", text = text, fn = fn, enabled = true }
+        function i:SetEnabled(on) self.enabled = on end
+        self.items[#self.items + 1] = i
+        return i
+    end
+    function d:CreateRadio(text, isSel, setSel, data)
+        local i = { kind = "radio", text = text, isSel = isSel, setSel = setSel, data = data }
+        self.items[#self.items + 1] = i
+        return i
+    end
+    return d
+end
+MenuUtil = { CreateContextMenu = function(owner, gen) lastMenu = NewDesc() gen(owner, lastMenu) end }
+local function MenuItem(text)
+    for _, i in ipairs(lastMenu.items) do if i.text == text then return i end end
+end
+
+-- Fake Blizzard damage meter windows -----------------------------------------------------------------
+local function NewWindow(index, meterType, sessionType, sessionID)
+    local w = NewFrame("DamageMeterSessionWindow" .. index)
+    w.SessionDropdown = NewFrame()
+    w.DamageMeterTypeDropdown = NewFrame()
+    w.DamageMeterTypeDropdown.TypeName = NewFrame()
+    w.meterType, w.sessionType, w.sessionID, w.nonInteractive = meterType, sessionType, sessionID, false
+    function w:GetDamageMeterType() return self.meterType end
+    function w:GetSessionType() return self.sessionType end
+    function w:GetSessionID() return self.sessionID end
+    function w:IsNonInteractive() return self.nonInteractive end
+    function w:SetNonInteractive(on) self.nonInteractive = on end
+    return w
+end
+DamageMeter = NewFrame("DamageMeter")
+local win1 = NewWindow(1, Enum.DamageMeterType.DamageDone, Enum.DamageMeterSessionType.Current, nil)
+function DamageMeter:SetupSessionWindow(index, data)
+    data.sessionWindow = data.sessionWindow or NewWindow(index, Enum.DamageMeterType.Dps, nil, 7)
+end
+
+-- Load the addon -----------------------------------------------------------------------------------
+local ns = {}
+for _, file in ipairs({ "Core.lua", "Report.lua", "Button.lua" }) do
+    local chunk = assert(loadfile(file))
+    chunk("DansMeterShare", ns)
+end
+Fire("PLAYER_LOGIN")
+
+local function ButtonFor(window)
+    for _, f in ipairs(frames) do if f.window == window then return f end end
+end
+local function Click(button) button.scripts.OnClick(button) end
+local function Reset() sent = {} printed = {} end
+
+-- Number formatting -------------------------------------------------------------------------------
+Eq(ns.FormatNumber(1234567), "1.23M", "millions")
+Eq(ns.FormatNumber(980400), "980.4k", "hundreds of thousands")
+Eq(ns.FormatNumber(1234), "1.2k", "thousands")
+Eq(ns.FormatNumber(999), "999", "small numbers")
+Eq(ns.FormatNumber(3.2e9), "3.20B", "billions")
+Eq(ns.FormatTime(102), "1:42", "fight time")
+Eq(ns.FormatTime(3725), "1:02:05", "long fight time")
+
+-- Button is attached left of the session dropdown, label re-anchored --------------------------------
+local b1 = ButtonFor(win1)
+Expect(b1 ~= nil, "main window gets a share button")
+Expect(b1 and b1.points.RIGHT and b1.points.RIGHT[1] == win1.SessionDropdown, "button sits left of the session dropdown")
+Expect(win1.DamageMeterTypeDropdown.TypeName.points.RIGHT[1] == b1, "type label ends at the button")
+for k in pairs(win1) do
+    Expect(type(k) ~= "string" or not k:match("^Dans"), "nothing of ours written into Blizzard's window: " .. tostring(k))
+end
+
+-- A new secondary window also gets one
+DamageMeter:SetupSessionWindow(2, {})
+local win2 = _G.DamageMeterSessionWindow2
+Expect(ButtonFor(win2) ~= nil, "a window created later gets a share button")
+DamageMeter:SetupSessionWindow(2, { sessionWindow = win2 })
+local count = 0
+for _, f in ipairs(frames) do if f.window == win2 then count = count + 1 end end
+Eq(count, 1, "setting up the same window again doesn't add a second button")
+
+-- Non-interactive windows don't take clicks on our button either
+win1:SetNonInteractive(true)
+Eq(b1.mouse, false, "button follows non-interactive mode")
+win1:SetNonInteractive(false)
+Eq(b1.mouse, true, "button follows interactive mode")
+
+-- Menu contents ----------------------------------------------------------------------------------
+Click(b1)
+Expect(lastMenu ~= nil, "click opens a menu")
+Eq(MenuItem("Party").enabled, true, "party enabled in a party")
+Eq(MenuItem("Raid").enabled, false, "raid disabled outside a raid")
+Eq(MenuItem("Instance").enabled, false, "instance disabled outside an instance group")
+Eq(MenuItem("Guild").enabled, true, "guild enabled in a guild")
+Eq(MenuItem("Whisper (target a player)").enabled, false, "whisper disabled without a target")
+Expect(MenuItem("Top 5").isSel(), "top 5 is the default")
+MenuItem("Top 3").setSel()
+Eq(ns.db.lines, 3, "choosing top 3 saves it")
+Eq(DansMeterShareDB.lines, 3, "saved in SavedVariables")
+Expect(not MenuItem("Top 5").isSel() and MenuItem("Top 3").isSel(), "radio follows the choice")
+
+-- Sharing: current fight, damage done, top 3 -----------------------------------------------------------
+Reset()
+MenuItem("Party").fn()
+Eq(#sent, 4, "header + 3 lines")
+Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "header line")
+Eq(sent[2].msg, "1. Healy Dan 1.23M (12.1k/s, 34%)", "first line")
+Eq(sent[3].msg, "2. Tanky Bob 980.4k (9.6k/s, 27%)", "second line")
+Eq(sent[4].msg, "3. ZapMage 600.0k (5.9k/s, 17%)", "pipe stripped from names")
+Eq(sent[1].chat, "PARTY", "sent to party")
+Eq(ns.db.lastChannel, "PARTY", "last channel remembered")
+Eq(fetched[#fetched][1], "type", "current session read by type")
+Eq(fetched[#fetched][2], Enum.DamageMeterSessionType.Current, "current session type passed")
+
+-- Everyone, but capped
+ns.db.lines = 0
+Reset()
+MenuItem("Guild").fn()
+Eq(#sent, 7, "all = header + 6 players")
+Eq(sent[1].chat, "GUILD", "sent to guild")
+local many = {}
+for i = 1, 60 do many[i] = { name = "P" .. i, totalAmount = 1000 - i, amountPerSecond = 1 } end
+local saved = sources
+sources = many
+Reset()
+MenuItem("Guild").fn()
+Eq(#sent, 1 + ns.MAX_LINES, "all is capped at MAX_LINES")
+sources = saved
+
+-- Shift-click repeats the last channel without the menu
+ns.db.lines = 2
+lastMenu = nil
+state.shift = true
+Reset()
+Click(b1)
+Eq(lastMenu, nil, "shift-click doesn't open the menu")
+Eq(#sent, 3, "shift-click shares header + 2")
+Eq(sent[1].chat, "GUILD", "shift-click uses the last channel")
+state.shift = false
+
+-- Secondary window: DPS of a past fight by ID ------------------------------------------------------------
+local b2 = ButtonFor(win2)
+Click(b2)
+Reset()
+MenuItem("Party").fn()
+Eq(sent[1].msg, "DPS - Hogger (1:42):", "past fight named from the session list")
+Eq(sent[2].msg, "1. Healy Dan 12.1k/s (1.23M, 34%)", "dps shows per second first")
+Eq(fetched[#fetched][1], "id", "past fight read by ID")
+Eq(fetched[#fetched][2], 7, "session ID passed")
+
+-- Deaths and interrupts formats
+win2.meterType = Enum.DamageMeterType.Deaths
+sources = { { name = "Healy Dan", totalAmount = 2, amountPerSecond = 0 }, { name = "Tanky Bob", totalAmount = 1, amountPerSecond = 0 } }
+Reset()
+MenuItem("Party").fn()
+Eq(sent[2].msg, "1. Healy Dan x2", "deaths shows count when more than one")
+Eq(sent[3].msg, "2. Tanky Bob", "single death just the name")
+win2.meterType = Enum.DamageMeterType.Interrupts
+Reset()
+MenuItem("Party").fn()
+Eq(sent[2].msg, "1. Healy Dan 2 (67%)", "interrupts count and share")
+sources = saved
+win2.meterType = Enum.DamageMeterType.Dps
+
+-- Whisper to the target uses the full Forever name
+state.target = { "Tanky", "Bob" }
+Click(b1)
+Expect(MenuItem("Whisper Tanky Bob") and MenuItem("Whisper Tanky Bob").enabled, "whisper shows the target's full name")
+Reset()
+MenuItem("Whisper Tanky Bob").fn()
+Eq(sent[1].chat, "WHISPER", "whisper chat type")
+Eq(sent[1].to, "Tanky Bob", "whisper goes to the full name")
+state.target = nil
+
+-- Empty meter
+local before = sources
+sources = {}
+Reset()
+ns.ShareWindow(win1, "PARTY")
+Eq(#sent, 0, "nothing sent when the meter is empty")
+Expect(printed[1] and printed[1]:find("nothing to share"), "empty meter explained")
+sources = before
+
+-- Channel not available
+Reset()
+ns.ShareWindow(win1, "RAID")
+Eq(#sent, 0, "nothing sent to raid when not in one")
+Expect(printed[1] and printed[1]:find("can't talk"), "unavailable channel explained")
+
+-- Combat: queued, sent when combat ends --------------------------------------------------------------
+state.combat, state.secret = true, true
+Reset()
+ns.ShareWindow(win1, "PARTY")
+Eq(#sent, 0, "nothing sent during combat")
+Expect(ns.pending ~= nil, "share queued during combat")
+Expect(printed[1] and printed[1]:find("when combat ends"), "queue explained")
+Tick()
+Eq(#sent, 0, "ticker waits while in combat")
+state.combat = false
+-- numbers stay hidden for a moment after combat
+Fire("PLAYER_REGEN_ENABLED")
+Eq(#sent, 0, "still hidden right after combat: waits")
+Expect(ns.pending ~= nil, "still queued while numbers are hidden")
+state.secret = false
+state.time = state.time + 1
+Tick()
+Eq(#sent, 3, "sent once numbers are readable")
+Eq(sent[1].chat, "PARTY", "queued share goes to the chosen channel")
+Eq(ns.pending, nil, "queue cleared after sending")
+
+-- Gives up if numbers never become readable
+state.combat, state.secret = true, true
+Reset()
+ns.ShareWindow(win1, "PARTY")
+state.combat = false
+Fire("PLAYER_REGEN_ENABLED")
+state.time = state.time + 20
+Tick()
+Eq(ns.pending, nil, "queue gives up after the timeout")
+Expect(printed[#printed]:find("hiding"), "giving up explained")
+state.secret = false
+
+-- Say can't be queued (needs a click)
+state.combat = true
+Reset()
+ns.ShareWindow(win1, "SAY")
+Eq(ns.pending, nil, "say isn't queued")
+Expect(printed[1]:find("click again"), "say in combat explained")
+state.combat = false
+
+-- Chat lockdown (encounters) queues too
+state.lockdown = true
+Reset()
+ns.ShareWindow(win1, "PARTY")
+Expect(ns.pending ~= nil, "chat lockdown queues")
+state.lockdown = false
+Tick()
+Eq(#sent, 3, "sent after chat lockdown ends")
+
+-- Slash command --------------------------------------------------------------------------------------
+Reset()
+SlashCmdList.DANSMETERSHARE("lines 10")
+Eq(ns.db.lines, 10, "/dms lines 10")
+SlashCmdList.DANSMETERSHARE("lines all")
+Eq(ns.db.lines, 0, "/dms lines all")
+ns.db.lines = 5
+Reset()
+SlashCmdList.DANSMETERSHARE("p 2")
+Eq(#sent, 3, "/dms p 2 shares top 2 of the main window")
+Eq(sent[1].chat, "PARTY", "/dms p goes to party")
+Reset()
+SlashCmdList.DANSMETERSHARE("g")
+Eq(#sent, 6, "/dms g uses the saved line count")
+Reset()
+SlashCmdList.DANSMETERSHARE("")
+Expect(#printed > 0 and #sent == 0, "/dms alone prints help")
+
+-- Settings survive a reload
+DansMeterShareDB = { lines = 10, lastChannel = "RAID" }
+ns.db = nil
+ns.LoadSettings()
+Eq(ns.db.lines, 10, "saved line count loads")
+DansMeterShareDB = { lines = "bad" }
+ns.LoadSettings()
+Eq(ns.db.lines, 5, "bad saved value falls back to 5")
+
+io.write(string.format("%d checks, %d failures\n", checks, failures))
+os.exit(failures == 0 and 0 or 1)
