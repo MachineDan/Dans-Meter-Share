@@ -52,9 +52,15 @@ CreateFrame = function(kind, name, parent, template)
     if template then f.Text = NewFrame() end
     return f
 end
+-- Like the client seems to: a frame still inside its own OnEvent doesn't get a nested
+-- ADDON_ACTION_BLOCKED (echoes are fine here: the real ones arrive later from the server).
 function Fire(event, ...)
     for _, f in ipairs(frames) do
-        if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
+        if f.events[event] and f.scripts.OnEvent and not (f.dispatching and event == "ADDON_ACTION_BLOCKED") then
+            f.dispatching = true
+            f.scripts.OnEvent(f, event, ...)
+            f.dispatching = false
+        end
     end
 end
 
@@ -644,7 +650,7 @@ Eq(#sent, 1, "blocked: the echo-driven line is refused by the game")
 Eq(ns.sendChain, nil, "blocked: chain stops instead of retrying")
 Expect(ns.clickOnly, "blocked: remembers that only clicks work here")
 Expect(printed[#printed]:find("straight from a click"), "blocked: explained once")
-Expect(ns.db.log[#ns.db.log]:find("blocked %- Combat=false .*Map=false"), "blocked: logged with the restriction state: " .. ns.db.log[#ns.db.log])
+Expect(ns.db.log[#ns.db.log]:find("blocked UNKNOWN%(%) Combat=false .*Map=false"), "blocked: logged with the restriction state: " .. ns.db.log[#ns.db.log])
 local nPrinted = #printed
 Advance(5)
 Eq(#printed, nPrinted, "blocked: no timeout spam afterwards")

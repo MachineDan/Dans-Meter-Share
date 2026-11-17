@@ -245,12 +245,28 @@ end
 
 -- ADDON_ACTION_BLOCKED for one of our own sends: from now on (until the zone changes) whole reports
 -- go out in the click, and whatever was still waiting is dropped with one explanation.
-function ns.OnActionBlocked(addonName)
-    if addonName ~= ADDON_NAME or not sending then return end
+local loggedOther = 0
+function ns.OnActionBlocked(addonName, func)
+    if addonName ~= ADDON_NAME then return end
+    if not sending then
+        -- Not one of our sends; log a few so they can be traced.
+        if loggedOther < 3 then
+            loggedOther = loggedOther + 1
+            ns.Log("blocked-other", tostring(func), ns.RestrictionSnapshot())
+        end
+        return
+    end
     blocked = true
-    if not ns.clickOnly then ns.Log("blocked", "-", ns.RestrictionSnapshot()) end
+    if not ns.clickOnly then ns.Log("blocked", tostring(func), ns.RestrictionSnapshot()) end
     ns.clickOnly = true
 end
+
+-- Own frame: the game doesn't seem to hand this event to a frame that's still inside the chat
+-- event that made us send (seen in-game: the block went unnoticed on the main event frame).
+local blockWatcher = CreateFrame("Frame")
+blockWatcher:RegisterEvent("ADDON_ACTION_BLOCKED")
+blockWatcher:RegisterEvent("ADDON_ACTION_FORBIDDEN")
+blockWatcher:SetScript("OnEvent", function(_, _, addonName, func) ns.OnActionBlocked(addonName, func) end)
 
 local function SendNext()
     local chain = ns.sendChain
@@ -376,15 +392,12 @@ events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("CHAT_MSG_WHISPER")
 events:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
 events:RegisterEvent("CHAT_MSG_SYSTEM")
-events:RegisterEvent("ADDON_ACTION_BLOCKED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 for event in pairs(ns.ECHO_EVENTS) do events:RegisterEvent(event) end
 events:SetScript("OnEvent", function(_, event, msgArg, sender)
     if event == "PLAYER_LOGIN" then
         ns.LoadSettings()
-    elseif event == "ADDON_ACTION_BLOCKED" then
-        ns.OnActionBlocked(msgArg)
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
         ns.clickOnly = false -- try pacing again in the new place
     elseif event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" then
