@@ -162,8 +162,8 @@ function ns.ShareWindow(window, channel, limit, target)
 
     local snapshot = { state = ns.WindowState(window), limit = limit or ns.DB().lines }
     if ns.IsLockedDown() then
-        if c.needsClick then
-            ns.Print("can't " .. c.label:lower() .. " it during combat; click again once combat ends.")
+        if c.needsClick or ns.ClickOnlyNow() then
+            ns.Print("can't post in " .. ns.ChannelText(channel, target) .. " during combat here; click again once combat ends.")
         else
             ns.QueueShare(snapshot, channel, target)
         end
@@ -171,7 +171,7 @@ function ns.ShareWindow(window, channel, limit, target)
     end
     local ok, reason = ns.ShareSnapshot(snapshot, channel, target)
     if not ok then
-        if reason == "secret" and not c.needsClick then
+        if reason == "secret" and not (c.needsClick or ns.ClickOnlyNow()) then
             ns.QueueShare(snapshot, channel, target)
         else
             ns.Print(ns.ReasonText(reason))

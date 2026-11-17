@@ -126,8 +126,14 @@ local ECHO = { PARTY = "CHAT_MSG_PARTY", RAID = "CHAT_MSG_RAID", GUILD = "CHAT_M
     INSTANCE_CHAT = "CHAT_MSG_INSTANCE_CHAT", WHISPER = "CHAT_MSG_WHISPER_INFORM" }
 local unechoed = {}
 local function Echo(s) Fire(ECHO[s.chat], s.msg, s.chat == "WHISPER" and s.to or "Healy Dan") end
+-- state.needsHW: the game only allows sends during a click (state.hw); others fire
+-- ADDON_ACTION_BLOCKED during the call and nothing goes out, like the real client.
 C_ChatInfo = {
     SendChatMessage = function(msg, chatType, _, target)
+        if state.needsHW and not state.hw then
+            Fire("ADDON_ACTION_BLOCKED", "DansMeterShare", "UNKNOWN()")
+            return
+        end
         local s = { msg = msg, chat = chatType, to = target }
         sent[#sent + 1] = s
         if state.holdEcho then unechoed[#unechoed + 1] = s else Echo(s) end
@@ -135,6 +141,9 @@ C_ChatInfo = {
     InChatMessagingLockdown = function() return state.lockdown end,
 }
 InCombatLockdown = function() return state.combat end
+Enum.AddOnRestrictionType = { Combat = 0, Encounter = 1, ChallengeMode = 2, PvPMatch = 3, Map = 4, Chat = 5 }
+C_RestrictedActions = { IsAddOnRestrictionActive = function(t) return t == 4 and state.mapRestricted == true end }
+IsInInstance = function() return state.mapRestricted == true, state.mapRestricted and "party" or "none" end
 IsInGroup = function(cat) if cat == LE_PARTY_CATEGORY_INSTANCE then return state.instance end return state.party end
 IsInRaid = function() return state.raid end
 IsInGuild = function() return state.guild end
@@ -621,6 +630,60 @@ state.target = nil
 Reset()
 SlashCmdList.DANSMETERSHARE("")
 Expect(#printed > 0 and #sent == 0, "/dms alone prints help")
+
+-- Blocked sends: the game only lets us post from a click here -----------------------------------------
+local function ClickShare(...) state.hw = true ns.ShareWindow(...) state.hw = false end
+ns.db.lines = 3
+state.needsHW, state.holdEcho = true, true
+unechoed = {}
+Reset()
+ClickShare(win1, "GUILD")
+Eq(#sent, 1, "blocked: the title goes out from the click")
+EchoNext()
+Eq(#sent, 1, "blocked: the echo-driven line is refused by the game")
+Eq(ns.sendChain, nil, "blocked: chain stops instead of retrying")
+Expect(ns.clickOnly, "blocked: remembers that only clicks work here")
+Expect(printed[#printed]:find("straight from a click"), "blocked: explained once")
+Expect(ns.db.log[#ns.db.log]:find("blocked %- Combat=false .*Map=false"), "blocked: logged with the restriction state: " .. ns.db.log[#ns.db.log])
+local nPrinted = #printed
+Advance(5)
+Eq(#printed, nPrinted, "blocked: no timeout spam afterwards")
+Reset()
+ClickShare(win1, "GUILD")
+Eq(#sent, 4, "after a block, the next click sends the whole report at once")
+Eq(sent[1].msg:sub(-1), ":", "  title first")
+Eq(sent[4].msg:sub(1, 3), "3. ", "  in order")
+-- combat queue can't send from a timer here
+state.combat = true
+Reset()
+ClickShare(win1, "GUILD")
+Eq(ns.pending, nil, "click-only place: not queued for after combat")
+Expect(printed[1]:find("click again"), "click-only place: asked to click after combat")
+state.combat = false
+-- a new zone tries pacing again
+Fire("ZONE_CHANGED_NEW_AREA")
+Expect(not ns.clickOnly, "zone change forgets the block")
+-- restricted map known up front: no block at all
+state.mapRestricted = true
+Reset()
+ClickShare(win1, "GUILD")
+Eq(#sent, 4, "restricted map: whole report in the click")
+Expect(not ns.clickOnly, "restricted map: nothing was blocked")
+-- a queued share whose place became click-only is dropped with a hint
+state.mapRestricted = false
+state.combat = true
+Reset()
+ClickShare(win1, "GUILD")
+Expect(ns.pending ~= nil, "normal place: queued during combat")
+state.combat, state.mapRestricted = false, true
+Tick()
+Eq(ns.pending, nil, "queued share dropped when only clicks work")
+Eq(#sent, 0, "  nothing sent from the timer")
+Expect(printed[#printed]:find("click the share button again"), "  asked to click")
+state.needsHW, state.holdEcho, state.mapRestricted = false, false, false
+unechoed = {}
+ns.sendChain = nil
+ns.clickOnly = false
 
 -- Settings survive a reload
 DansMeterShareDB = { lines = 10, lastChannel = "RAID" }

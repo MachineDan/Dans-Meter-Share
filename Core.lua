@@ -1,6 +1,6 @@
 -- Dan's Meter Share: core
 -- Settings, chat output, the "send when combat ends" queue and the slash command.
-local _, ns = ...
+local ADDON_NAME, ns = ...
 
 ns.TITLE = "Dan's Meter Share"
 ns.LINE_CHOICES = { 3, 5, 10, 0 } -- 0 = everyone
@@ -110,6 +110,35 @@ local function RawSend(msg, chatType, target)
     send(msg, chatType, nil, target)
 end
 
+-- Some places only let an addon post to chat straight from a click: say outside instances, and
+-- (seen in-game) any channel while an addon restriction is active, e.g. on a restricted map. The
+-- game then blocks the send with ADDON_ACTION_BLOCKED (fired during the call) instead of an error.
+-- In those places every line has to go out in the click itself, like say.
+ns.clickOnly = false -- set when the game blocked one of our sends; cleared on zone change
+
+local function RestrictionActive(name)
+    local RA, types = C_RestrictedActions, Enum and Enum.AddOnRestrictionType
+    if not (RA and RA.IsAddOnRestrictionActive and types and types[name] ~= nil) then return false end
+    local ok, active = pcall(RA.IsAddOnRestrictionActive, types[name])
+    return ok and active == true
+end
+
+function ns.ClickOnlyNow()
+    return ns.clickOnly or RestrictionActive("Map") or RestrictionActive("Chat")
+end
+
+-- One-line summary of the game's restriction state, logged when a send is blocked.
+function ns.RestrictionSnapshot()
+    local parts = {}
+    for _, name in ipairs({ "Combat", "Encounter", "ChallengeMode", "PvPMatch", "Map", "Chat" }) do
+        parts[#parts + 1] = name .. "=" .. tostring(RestrictionActive(name))
+    end
+    local inInstance, instanceType = IsInInstance and IsInInstance()
+    parts[#parts + 1] = "instance=" .. tostring(instanceType or inInstance)
+    parts[#parts + 1] = "combat=" .. tostring(InCombatLockdown())
+    return table.concat(parts, " ")
+end
+
 -- True while the game keeps the meter's numbers hidden from addons or blocks addon chat.
 function ns.IsLockedDown()
     if InCombatLockdown() then return true end
@@ -132,6 +161,13 @@ function ns.TryPending()
     local p = ns.pending
     if not p then StopTicker() return end
     if ns.IsLockedDown() then p.clearSince = nil return end
+    if ns.ClickOnlyNow() then
+        -- Sending from here (a timer) would be blocked; only a click can post now.
+        ns.pending = nil
+        StopTicker()
+        ns.Print("combat is over: click the share button again to post it (here the game only allows it from a click).")
+        return
+    end
     p.clearSince = p.clearSince or GetTime()
     local ok, reason = ns.ShareSnapshot(p.snapshot, p.channel, p.target)
     if ok then
@@ -162,6 +198,10 @@ function ns.ReasonText(reason)
     if reason == "empty" then return "nothing to share yet." end
     if reason == "secret" then return "the game is hiding the meter's numbers right now; try again in a moment." end
     if reason == "channel" then return "you can't talk in that channel right now." end
+    if reason == "blocked" then
+        return "the game only lets addons post here straight from a click, so the rest didn't go out."
+            .. " Click the button again: here the whole report now goes out at once."
+    end
     if reason == "nometer" then return "the damage meter isn't loaded. Turn it on in Options > Gameplay." end
     return "couldn't share (" .. tostring(reason) .. ")."
 end
@@ -192,9 +232,24 @@ function ns.Log(kind, channel, msg)
     while #log > LOG_SIZE do table.remove(log, 1) end
 end
 
+-- Returns ok, err; err is "blocked" when the game refused the send (needs a click here).
+local sending, blocked = false, false
 local function Send(line, channel, target)
     ns.Log("sent", channel, line)
-    return pcall(RawSend, line, channel, target)
+    sending, blocked = true, false
+    local ok, err = pcall(RawSend, line, channel, target)
+    sending = false
+    if ok and blocked then return false, "blocked" end
+    return ok, err
+end
+
+-- ADDON_ACTION_BLOCKED for one of our own sends: from now on (until the zone changes) whole reports
+-- go out in the click, and whatever was still waiting is dropped with one explanation.
+function ns.OnActionBlocked(addonName)
+    if addonName ~= ADDON_NAME or not sending then return end
+    blocked = true
+    if not ns.clickOnly then ns.Log("blocked", "-", ns.RestrictionSnapshot()) end
+    ns.clickOnly = true
 end
 
 local function SendNext()
@@ -209,6 +264,7 @@ local function SendNext()
         ns.Print(ns.ReasonText(err))
         return
     end
+    if ns.sendChain ~= chain then return end
     local myIndex = chain.index
     C_Timer.After(STEP_TIMEOUT, function()
         local c = ns.sendChain
@@ -216,7 +272,10 @@ local function SendNext()
             -- No echo: send everything that's left.
             ns.sendChain = nil
             ns.Log("timeout", c.channel, myIndex)
-            for i = myIndex + 1, #c.lines do Send(c.lines[i], c.channel, c.target) end
+            for i = myIndex + 1, #c.lines do
+                local ok, err = Send(c.lines[i], c.channel, c.target)
+                if not ok then ns.Print(ns.ReasonText(err)) break end
+            end
         end
     end)
 end
@@ -255,7 +314,7 @@ function ns.SendLines(lines, channel, target)
     elseif not c.avail() then
         return false, "channel"
     end
-    if c.needsClick then
+    if c.needsClick or ns.ClickOnlyNow() then
         for _, line in ipairs(lines) do
             local ok, err = Send(line, channel, target)
             if not ok then return false, err end
@@ -317,10 +376,17 @@ events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("CHAT_MSG_WHISPER")
 events:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
 events:RegisterEvent("CHAT_MSG_SYSTEM")
+events:RegisterEvent("ADDON_ACTION_BLOCKED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 for event in pairs(ns.ECHO_EVENTS) do events:RegisterEvent(event) end
 events:SetScript("OnEvent", function(_, event, msgArg, sender)
     if event == "PLAYER_LOGIN" then
         ns.LoadSettings()
+    elseif event == "ADDON_ACTION_BLOCKED" then
+        ns.OnActionBlocked(msgArg)
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+        ns.clickOnly = false -- try pacing again in the new place
     elseif event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM" then
         ns.RememberWhisper(sender)
         if event == "CHAT_MSG_WHISPER_INFORM" then ns.OnChatEcho(event, msgArg) end
