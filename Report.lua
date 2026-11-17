@@ -126,7 +126,7 @@ function ns.BuildLines(state, limit)
     return lines
 end
 
--- Share a remembered window state; used both straight from a click and from the after-combat queue.
+-- Share a window state (read at click time).
 function ns.ShareSnapshot(snapshot, channel, target)
     local lines, reason = ns.BuildLines(snapshot.state, snapshot.limit)
     if not lines then return false, reason end
@@ -160,21 +160,11 @@ function ns.ShareWindow(window, channel, limit, target)
     end
     ns.DB().lastChannel = channel
 
-    local snapshot = { state = ns.WindowState(window), limit = limit or ns.DB().lines }
     if ns.IsLockedDown() then
-        if c.needsClick or ns.ClickOnlyNow() then
-            ns.Print("can't post in " .. ns.ChannelText(channel, target) .. " during combat here; click again once combat ends.")
-        else
-            ns.QueueShare(snapshot, channel, target)
-        end
+        ns.RemindAfterCombat(channel, target)
         return
     end
+    local snapshot = { state = ns.WindowState(window), limit = limit or ns.DB().lines }
     local ok, reason = ns.ShareSnapshot(snapshot, channel, target)
-    if not ok then
-        if reason == "secret" and not (c.needsClick or ns.ClickOnlyNow()) then
-            ns.QueueShare(snapshot, channel, target)
-        else
-            ns.Print(ns.ReasonText(reason))
-        end
-    end
+    if not ok then ns.Print(ns.ReasonText(reason)) end
 end

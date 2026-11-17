@@ -21,8 +21,8 @@ like it.
   2. Tanky Bob 980.4k (9.6k/s, 27%)
   ```
 - **Shift-click** shares again in the last channel you used.
-- **During combat** the game hides the meter's numbers from addons. Click anyway: the share is sent
-  as soon as combat ends (Say can't be queued; click again after combat).
+- **During combat** the game hides the meter's numbers from addons, and addons may only post to chat
+  straight from a click. Click during combat and you get a reminder when it ends: shift-click then.
 - Every extra meter window you open gets its own button.
 
 ## Commands

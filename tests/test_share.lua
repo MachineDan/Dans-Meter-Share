@@ -125,12 +125,10 @@ C_DamageMeter = {
     GetAvailableCombatSessions = function() return { { sessionID = 7, name = "Hogger", durationSeconds = 30 } } end,
 }
 
--- The fake server echoes each message back (CHAT_MSG_<type>) right away, unless state.holdEcho
--- is set; then echoes wait until ConfirmAll()/EchoNext() deliver them.
+-- The fake server echoes each message back (CHAT_MSG_<type>) right away.
 local sent = {}
 local ECHO = { PARTY = "CHAT_MSG_PARTY", RAID = "CHAT_MSG_RAID", GUILD = "CHAT_MSG_GUILD", SAY = "CHAT_MSG_SAY",
     INSTANCE_CHAT = "CHAT_MSG_INSTANCE_CHAT", WHISPER = "CHAT_MSG_WHISPER_INFORM" }
-local unechoed = {}
 local function Echo(s) Fire(ECHO[s.chat], s.msg, s.chat == "WHISPER" and s.to or "Healy Dan") end
 -- state.needsHW: the game only allows sends during a click (state.hw); others fire
 -- ADDON_ACTION_BLOCKED during the call and nothing goes out, like the real client.
@@ -142,7 +140,7 @@ C_ChatInfo = {
         end
         local s = { msg = msg, chat = chatType, to = target }
         sent[#sent + 1] = s
-        if state.holdEcho then unechoed[#unechoed + 1] = s else Echo(s) end
+        Echo(s)
     end,
     InChatMessagingLockdown = function() return state.lockdown end,
 }
@@ -199,17 +197,6 @@ local function Advance(sec)
         if timers[i].at <= state.time then table.insert(due, 1, table.remove(timers, i)) end
     end
     for _, t in ipairs(due) do t.fn() end
-end
--- Deliver held echoes one by one, until nothing new goes out.
-local function EchoNext()
-    local s = table.remove(unechoed, 1)
-    if s then Echo(s) end
-end
-local function ConfirmWhispers()
-    while #unechoed > 0 do EchoNext() end
-end
-local function Tick()
-    for _, t in ipairs(tickers) do if not t.cancelled then t.fn() end end
 end
 
 -- Fake menu: record what the generator builds ------------------------------------------------------
@@ -412,78 +399,35 @@ ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 Eq(sent[1].chat, "WHISPER", "whisper chat type")
 Eq(sent[1].to, "Tanky Bob", "whisper goes to the given name")
 
--- Lines go one at a time, title first, each after the game echoes the previous one
+-- Every line goes out inside the click, title first, in order
 ns.db.lines = 3
-state.holdEcho = true
+for _, ch in ipairs({ "WHISPER", "GUILD", "PARTY", "SAY" }) do
+    Reset()
+    ns.ShareWindow(win1, ch, nil, ch == "WHISPER" and "Tanky Bob" or nil)
+    Eq(#sent, 4, ch .. ": whole report in the click")
+    Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", ch .. ": title first")
+    Eq(sent[4].msg:sub(1, 3), "3. ", ch .. ": in order")
+end
 Reset()
-ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
-Eq(#sent, 1, "only the title goes out before the game confirms it")
-Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "title is the first whisper")
-Fire("CHAT_MSG_WHISPER_INFORM", "unrelated whisper", "Tanky Bob")
-Eq(#sent, 1, "an unrelated whisper doesn't count as the echo")
-EchoNext()
-Eq(#sent, 2, "next line after the echo")
-Eq(sent[2].msg:sub(1, 3), "1. ", "then the first player")
-ConfirmWhispers()
-Eq(#sent, 4, "all lines sent once confirmed")
-Eq(sent[4].msg:sub(1, 3), "3. ", "in order")
-Eq(ns.sendChain, nil, "chain done")
+Advance(10)
+Eq(#sent, 0, "nothing is posted later on its own")
 
--- No echo: the rest is sent anyway after the timeout
-unechoed = {}
-Reset()
-ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
-Advance(1)
-Eq(#sent, 1, "waits for the confirmation")
-Advance(3)
-Eq(#sent, 4, "sends the rest after the timeout instead of losing it")
-Eq(ns.sendChain, nil, "chain cleared after the timeout")
-
-unechoed = {}
--- Player not found: stop instead of erroring once per line
+-- Player not found: the typo'd name leaves the recent list
 ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
 Reset()
 ns.ShareWindow(win1, "WHISPER", nil, "Nobody Here")
 Fire("CHAT_MSG_SYSTEM", "No player named 'Nobody Here' is currently playing.")
-Eq(ns.sendChain, nil, "stops when the player isn't online")
-Advance(5)
-Eq(#sent, 1, "nothing more sent to a player who isn't online")
 Expect(ns.db.recentWhispers[1] ~= "Nobody Here", "a name that isn't online is dropped from recent")
-
--- Party/guild are paced the same way
-unechoed = {}
 Reset()
-ns.ShareWindow(win1, "GUILD")
-Eq(#sent, 1, "guild: title first, then waits")
-Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "guild title first")
-Fire("CHAT_MSG_GUILD", "1. someone else talking", "Other Guy")
-Eq(#sent, 1, "someone else's guild message doesn't advance it")
-ConfirmWhispers()
-Eq(#sent, 4, "guild: all lines after echoes")
-Eq(sent[2].msg:sub(1, 3), "1. ", "guild in order")
-unechoed = {}
-Reset()
-ns.ShareWindow(win1, "PARTY")
-Fire("CHAT_MSG_PARTY_LEADER", sent[1].msg, "Healy Dan")
-Eq(#sent, 2, "party leader echo counts too")
-unechoed = {}
-ns.sendChain = nil
-
--- Say still goes out all at once (it needs the click)
-Reset()
-ns.ShareWindow(win1, "SAY")
-Eq(#sent, 4, "say sends everything in the same click")
-Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", "title first in say")
-unechoed = {}
-state.holdEcho = false
+ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 
 -- Sends and echoes are logged for /dms debug
 local log = ns.db.log
 Expect(#log > 0 and #log <= 40, "log kept and capped")
-Expect(log[#log]:find("sent SAY 3%. "), "log records sends: " .. tostring(log[#log]))
+Expect(log[#log]:find("sent WHISPER 3%. "), "log records sends: " .. tostring(log[#log]))
 local foundEcho = false
-for _, e in ipairs(log) do if e:find(" echo GUILD ") then foundEcho = true end end
-Expect(foundEcho, "log records echoes")
+for _, e in ipairs(log) do if e:find(" sent GUILD ") then foundEcho = true end end
+Expect(foundEcho, "log records every channel")
 Reset()
 SlashCmdList.DANSMETERSHARE("debug")
 Expect(#printed > 1, "/dms debug prints the log")
@@ -553,55 +497,35 @@ ns.ShareWindow(win1, "RAID")
 Eq(#sent, 0, "nothing sent to raid when not in one")
 Expect(printed[1] and printed[1]:find("can't talk"), "unavailable channel explained")
 
--- Combat: queued, sent when combat ends --------------------------------------------------------------
+-- Combat: nothing posted, a reminder when it ends ------------------------------------------------------
 state.combat, state.secret = true, true
 Reset()
 ns.ShareWindow(win1, "PARTY")
 Eq(#sent, 0, "nothing sent during combat")
-Expect(ns.pending ~= nil, "share queued during combat")
-Expect(printed[1] and printed[1]:find("when combat ends"), "queue explained")
-Tick()
-Eq(#sent, 0, "ticker waits while in combat")
+Expect(printed[1] and printed[1]:find("tell you when it ends"), "combat explained")
+Eq(ns.db.lastChannel, "PARTY", "the picked channel is kept for shift-click")
 state.combat = false
--- numbers stay hidden for a moment after combat
 Fire("PLAYER_REGEN_ENABLED")
-Eq(#sent, 0, "still hidden right after combat: waits")
-Expect(ns.pending ~= nil, "still queued while numbers are hidden")
-state.secret = false
-state.time = state.time + 1
-Tick()
-Eq(#sent, 3, "sent once numbers are readable")
-Eq(sent[1].chat, "PARTY", "queued share goes to the chosen channel")
-Eq(ns.pending, nil, "queue cleared after sending")
-
--- Gives up if numbers never become readable
-state.combat, state.secret = true, true
+Eq(#sent, 0, "still nothing posted when combat ends (needs a click)")
+Expect(printed[#printed]:find("shift%-click .* party"), "reminder names the channel: " .. tostring(printed[#printed]))
+local n = #printed
+Fire("PLAYER_REGEN_ENABLED")
+Eq(#printed, n, "reminded only once")
+-- numbers still hidden right after combat: say so
 Reset()
 ns.ShareWindow(win1, "PARTY")
-state.combat = false
-Fire("PLAYER_REGEN_ENABLED")
-state.time = state.time + 20
-Tick()
-Eq(ns.pending, nil, "queue gives up after the timeout")
-Expect(printed[#printed]:find("hiding"), "giving up explained")
+Expect(printed[1]:find("hiding"), "hidden numbers explained")
+Eq(#sent, 0, "nothing sent while hidden")
 state.secret = false
-
--- Say can't be queued (needs a click)
-state.combat = true
-Reset()
-ns.ShareWindow(win1, "SAY")
-Eq(ns.pending, nil, "say isn't queued")
-Expect(printed[1]:find("click again"), "say in combat explained")
-state.combat = false
-
--- Chat lockdown (encounters) queues too
+-- chat lockdown (encounters) too
 state.lockdown = true
 Reset()
 ns.ShareWindow(win1, "PARTY")
-Expect(ns.pending ~= nil, "chat lockdown queues")
+Eq(#sent, 0, "chat lockdown: nothing sent")
+Expect(printed[1]:find("tell you when it ends"), "chat lockdown explained")
 state.lockdown = false
-Tick()
-Eq(#sent, 3, "sent after chat lockdown ends")
+Fire("PLAYER_REGEN_ENABLED")
+ns.remind = nil
 
 -- Slash command --------------------------------------------------------------------------------------
 Reset()
@@ -619,12 +543,10 @@ SlashCmdList.DANSMETERSHARE("g")
 Eq(#sent, 6, "/dms g uses the saved line count")
 Reset()
 SlashCmdList.DANSMETERSHARE("w Healy Ann 3")
-ConfirmWhispers()
 Eq(sent[1] and sent[1].to, "Healy Ann", "/dms w name keeps the name's case and spaces")
 Eq(#sent, 4, "/dms w name 3 shares top 3")
 Reset()
 SlashCmdList.DANSMETERSHARE("whisper Tanky Bob")
-ConfirmWhispers()
 Eq(sent[1] and sent[1].to, "Tanky Bob", "/dms whisper name without a count")
 Eq(#sent, 6, "/dms whisper name uses the saved count")
 Reset()
@@ -637,59 +559,20 @@ Reset()
 SlashCmdList.DANSMETERSHARE("")
 Expect(#printed > 0 and #sent == 0, "/dms alone prints help")
 
--- Blocked sends: the game only lets us post from a click here -----------------------------------------
-local function ClickShare(...) state.hw = true ns.ShareWindow(...) state.hw = false end
-ns.db.lines = 3
-state.needsHW, state.holdEcho = true, true
-unechoed = {}
+-- Blocked send: stop, explain once, log the game's restriction state ---------------------------------
+state.needsHW = true
 Reset()
-ClickShare(win1, "GUILD")
-Eq(#sent, 1, "blocked: the title goes out from the click")
-EchoNext()
-Eq(#sent, 1, "blocked: the echo-driven line is refused by the game")
-Eq(ns.sendChain, nil, "blocked: chain stops instead of retrying")
-Expect(ns.clickOnly, "blocked: remembers that only clicks work here")
-Expect(printed[#printed]:find("straight from a click"), "blocked: explained once")
-Expect(ns.db.log[#ns.db.log]:find("blocked UNKNOWN%(%) Combat=false .*Map=false"), "blocked: logged with the restriction state: " .. ns.db.log[#ns.db.log])
-local nPrinted = #printed
-Advance(5)
-Eq(#printed, nPrinted, "blocked: no timeout spam afterwards")
-Reset()
-ClickShare(win1, "GUILD")
-Eq(#sent, 4, "after a block, the next click sends the whole report at once")
-Eq(sent[1].msg:sub(-1), ":", "  title first")
-Eq(sent[4].msg:sub(1, 3), "3. ", "  in order")
--- combat queue can't send from a timer here
-state.combat = true
-Reset()
-ClickShare(win1, "GUILD")
-Eq(ns.pending, nil, "click-only place: not queued for after combat")
-Expect(printed[1]:find("click again"), "click-only place: asked to click after combat")
-state.combat = false
--- a new zone tries pacing again
-Fire("ZONE_CHANGED_NEW_AREA")
-Expect(not ns.clickOnly, "zone change forgets the block")
--- restricted map known up front: no block at all
-state.mapRestricted = true
-Reset()
-ClickShare(win1, "GUILD")
-Eq(#sent, 4, "restricted map: whole report in the click")
-Expect(not ns.clickOnly, "restricted map: nothing was blocked")
--- a queued share whose place became click-only is dropped with a hint
-state.mapRestricted = false
-state.combat = true
-Reset()
-ClickShare(win1, "GUILD")
-Expect(ns.pending ~= nil, "normal place: queued during combat")
-state.combat, state.mapRestricted = false, true
-Tick()
-Eq(ns.pending, nil, "queued share dropped when only clicks work")
-Eq(#sent, 0, "  nothing sent from the timer")
-Expect(printed[#printed]:find("click the share button again"), "  asked to click")
-state.needsHW, state.holdEcho, state.mapRestricted = false, false, false
-unechoed = {}
-ns.sendChain = nil
-ns.clickOnly = false
+SlashCmdList.DANSMETERSHARE("g 3") -- not from a click/key press in this fake
+Eq(#sent, 0, "blocked: nothing went out")
+Eq(#printed, 1, "blocked: explained once, not per line")
+Expect(printed[1]:find("blocked"), "blocked: says the game blocked it")
+Expect(ns.db.log[#ns.db.log]:find("^[%d.]+ blocked UNKNOWN%(%) Combat=false .*Map=false"),
+    "blocked: logged with the restriction state: " .. ns.db.log[#ns.db.log])
+Fire("ADDON_ACTION_BLOCKED", "DansMeterShare", "Foo:Hide()")
+Expect(ns.db.log[#ns.db.log]:find("blocked%-other Foo:Hide%(%)"), "a block outside our sends is logged apart")
+Fire("ADDON_ACTION_BLOCKED", "OtherAddon", "X()")
+Expect(not ns.db.log[#ns.db.log]:find("X%(%)"), "other addons' blocks are ignored")
+state.needsHW = false
 
 -- Settings survive a reload
 DansMeterShareDB = { lines = 10, lastChannel = "RAID" }
