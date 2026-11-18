@@ -52,16 +52,16 @@ CreateFrame = function(kind, name, parent, template)
     if template then f.Text = NewFrame() end
     return f
 end
--- Like the client seems to: a frame still inside its own OnEvent doesn't get a nested
--- ADDON_ACTION_BLOCKED (echoes are fine here: the real ones arrive later from the server).
+-- inChatEvent is true while a CHAT_MSG_* handler runs (the client blocks sends made there).
+local inChatEvent = false
 function Fire(event, ...)
+    local chat = event:find("^CHAT_MSG_") ~= nil
+    local was = inChatEvent
+    if chat then inChatEvent = true end
     for _, f in ipairs(frames) do
-        if f.events[event] and f.scripts.OnEvent and not (f.dispatching and event == "ADDON_ACTION_BLOCKED") then
-            f.dispatching = true
-            f.scripts.OnEvent(f, event, ...)
-            f.dispatching = false
-        end
+        if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
     end
+    inChatEvent = was
 end
 
 -- Secure hooks: run the original, then the hook ---------------------------------------------------
@@ -77,7 +77,7 @@ end
 -- Fake game state ---------------------------------------------------------------------------------
 local state = {
     combat = false, lockdown = false, secret = false, raid = false, party = true, instance = false,
-    guild = true, shift = false, target = nil, time = 100,
+    guild = true, shift = false, target = nil, time = 100, instantTimers = true,
 }
 Enum = {
     DamageMeterType = { DamageDone = 0, Dps = 1, HealingDone = 2, Hps = 3, Absorbs = 4, Interrupts = 5,
@@ -130,11 +130,11 @@ local sent = {}
 local ECHO = { PARTY = "CHAT_MSG_PARTY", RAID = "CHAT_MSG_RAID", GUILD = "CHAT_MSG_GUILD", SAY = "CHAT_MSG_SAY",
     INSTANCE_CHAT = "CHAT_MSG_INSTANCE_CHAT", WHISPER = "CHAT_MSG_WHISPER_INFORM" }
 local function Echo(s) Fire(ECHO[s.chat], s.msg, s.chat == "WHISPER" and s.to or "Healy Dan") end
--- state.needsHW: the game only allows sends during a click (state.hw); others fire
--- ADDON_ACTION_BLOCKED during the call and nothing goes out, like the real client.
+-- Like the real client, a refused send fires ADDON_ACTION_BLOCKED during the call and sends nothing:
+-- always from inside a chat event, and anywhere while state.blockAll is set.
 C_ChatInfo = {
     SendChatMessage = function(msg, chatType, _, target)
-        if state.needsHW and not state.hw then
+        if inChatEvent or state.blockAll then
             Fire("ADDON_ACTION_BLOCKED", "DansMeterShare", "UNKNOWN()")
             return
         end
@@ -182,7 +182,12 @@ C_AddOns = { IsAddOnLoaded = function(n) return n == "Blizzard_DamageMeter" and 
 
 local tickers = {}
 local timers = {}
-C_Timer = { After = function(sec, fn) timers[#timers + 1] = { at = state.time + sec, fn = fn } end,
+-- state.instantTimers (default) runs C_Timer.After callbacks at once, so most checks can read
+-- `sent` right after a share; the pacing tests turn it off and use Advance().
+C_Timer = { After = function(sec, fn)
+    if state.instantTimers then return fn() end
+    timers[#timers + 1] = { at = state.time + sec, fn = fn }
+end,
 NewTicker = function(_, fn)
     local t = { fn = fn, cancelled = false }
     function t:Cancel() self.cancelled = true end
@@ -399,18 +404,36 @@ ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
 Eq(sent[1].chat, "WHISPER", "whisper chat type")
 Eq(sent[1].to, "Tanky Bob", "whisper goes to the given name")
 
--- Every line goes out inside the click, title first, in order
+-- Title now, the rest on a timer 0.2s apart: in order, never from inside the chat echo
 ns.db.lines = 3
-for _, ch in ipairs({ "WHISPER", "GUILD", "PARTY", "SAY" }) do
+state.instantTimers = false
+for _, ch in ipairs({ "WHISPER", "GUILD", "PARTY" }) do
     Reset()
     ns.ShareWindow(win1, ch, nil, ch == "WHISPER" and "Tanky Bob" or nil)
-    Eq(#sent, 4, ch .. ": whole report in the click")
+    Eq(#sent, 1, ch .. ": title goes out with the click")
     Eq(sent[1].msg, "Damage Done - Current Fight (1:42):", ch .. ": title first")
+    Advance(0.2)
+    Eq(#sent, 2, ch .. ": next line 0.2s later")
+    Advance(0.4)
+    Eq(#sent, 4, ch .. ": whole report after 0.6s")
     Eq(sent[4].msg:sub(1, 3), "3. ", ch .. ": in order")
 end
 Reset()
+ns.ShareWindow(win1, "SAY")
+Eq(#sent, 4, "say: all in the click (it needs one outside instances)")
+Reset()
 Advance(10)
-Eq(#sent, 0, "nothing is posted later on its own")
+Eq(#sent, 0, "nothing left over")
+-- a second share right away replaces lines still waiting from the first
+Reset()
+ns.ShareWindow(win1, "GUILD")
+ns.ShareWindow(win1, "PARTY")
+Advance(1)
+local guildLines = 0
+for _, m in ipairs(sent) do if m.chat == "GUILD" then guildLines = guildLines + 1 end end
+Eq(guildLines, 1, "old share's waiting lines dropped")
+Eq(#sent, 5, "new share sent whole")
+state.instantTimers = true
 
 -- Player not found: the typo'd name leaves the recent list
 ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
@@ -420,6 +443,7 @@ Fire("CHAT_MSG_SYSTEM", "No player named 'Nobody Here' is currently playing.")
 Expect(ns.db.recentWhispers[1] ~= "Nobody Here", "a name that isn't online is dropped from recent")
 Reset()
 ns.ShareWindow(win1, "WHISPER", nil, "Tanky Bob")
+Advance(1)
 
 -- Sends and echoes are logged for /dms debug
 local log = ns.db.log
@@ -561,19 +585,24 @@ SlashCmdList.DANSMETERSHARE("")
 Expect(#printed > 0 and #sent == 0, "/dms alone prints help")
 
 -- Blocked send: stop, explain once, log the game's restriction state ---------------------------------
-state.needsHW = true
+ns.db.lines = 3
+state.instantTimers = false
 Reset()
-SlashCmdList.DANSMETERSHARE("g 3") -- not from a click/key press in this fake
-Eq(#sent, 0, "blocked: nothing went out")
+ns.ShareWindow(win1, "GUILD")
+state.blockAll = true
+Advance(1)
+Eq(#sent, 1, "blocked: only the title went out")
 Eq(#printed, 1, "blocked: explained once, not per line")
 Expect(printed[1]:find("blocked"), "blocked: says the game blocked it")
-Expect(ns.db.log[#ns.db.log]:find("^[%d.]+ blocked UNKNOWN%(%) Combat=false .*Map=false"),
-    "blocked: logged with the restriction state: " .. ns.db.log[#ns.db.log])
+local blockedEntry
+for _, e in ipairs(ns.db.log) do if e:find(" blocked UNKNOWN") then blockedEntry = e end end
+Expect(blockedEntry and blockedEntry:find("Combat=false .*Map=false"), "blocked: logged with the restriction state: " .. tostring(blockedEntry))
+state.blockAll = false
+state.instantTimers = true
 Fire("ADDON_ACTION_BLOCKED", "DansMeterShare", "Foo:Hide()")
 Expect(ns.db.log[#ns.db.log]:find("blocked%-other Foo:Hide%(%)"), "a block outside our sends is logged apart")
 Fire("ADDON_ACTION_BLOCKED", "OtherAddon", "X()")
 Expect(not ns.db.log[#ns.db.log]:find("X%(%)"), "other addons' blocks are ignored")
-state.needsHW = false
 
 -- Settings survive a reload
 DansMeterShareDB = { lines = 10, lastChannel = "RAID" }

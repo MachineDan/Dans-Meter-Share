@@ -32,7 +32,8 @@ end
 
 -- Chat ---------------------------------------------------------------------------------------------
 
--- Channels in menu order. avail() says whether you can talk there right now.
+-- Channels in menu order. avail() says whether you can talk there right now. needsClick: the game
+-- only lets an addon use it straight from a click (say outside instances).
 ns.CHANNELS = {
     { key = "PARTY", label = PARTY or "Party",
       avail = function() return IsInGroup(LE_PARTY_CATEGORY_HOME) end },
@@ -42,7 +43,7 @@ ns.CHANNELS = {
       avail = function() return IsInGroup(LE_PARTY_CATEGORY_INSTANCE) end },
     { key = "GUILD", label = GUILD or "Guild",
       avail = function() return IsInGuild() end },
-    { key = "SAY", label = SAY or "Say",
+    { key = "SAY", label = SAY or "Say", needsClick = true,
       avail = function() return true end },
     -- Whisper needs a name: the menu offers people you whispered lately, or typing one.
     { key = "WHISPER", label = WHISPER or "Whisper",
@@ -108,10 +109,9 @@ local function RawSend(msg, chatType, target)
     send(msg, chatType, nil, target)
 end
 
--- The game only lets an addon post to chat straight from a click or key press: sends from a
--- timer or an event handler are refused with ADDON_ACTION_BLOCKED (seen in-game for guild chat
--- outdoors, with no addon restriction active). So every share goes out whole, inside the click
--- (or the /dms key press), and nothing is posted later on its own.
+-- Sending from inside a chat event is refused with ADDON_ACTION_BLOCKED (seen in-game for guild chat
+-- outdoors, no addon restriction active); sends from a click or a timer are fine (Details reports
+-- from timers).
 
 local function RestrictionActive(name)
     local RA, types = C_RestrictedActions, Enum and Enum.AddOnRestrictionType
@@ -162,7 +162,7 @@ function ns.ReasonText(reason)
     if reason == "empty" then return "nothing to share yet." end
     if reason == "secret" then return "the game is hiding the meter's numbers right now; try again in a moment." end
     if reason == "channel" then return "you can't talk in that channel right now." end
-    if reason == "blocked" then return "the game blocked the post (addons may only post straight from a click)." end
+    if reason == "blocked" then return "the game blocked the post, so the rest wasn't sent. /dms debug shows details." end
     if reason == "nometer" then return "the damage meter isn't loaded. Turn it on in Options > Gameplay." end
     return "couldn't share (" .. tostring(reason) .. ")."
 end
@@ -215,7 +215,13 @@ function ns.OnSystemMessage(msg)
     end
 end
 
--- Send lines to chat, all now (we're inside the click). Returns ok, reason.
+-- Send lines to chat. Returns ok, reason. The first line goes out now; the rest follow on a timer,
+-- LINE_GAP apart, which keeps them in order (lines sent in one go once arrived shuffled). Same as
+-- Details does. Never send from inside a chat event: the game blocks that (ADDON_ACTION_BLOCKED,
+-- seen in-game when we sent each line on the echo of the previous one). Say outside instances
+-- needs the click itself, so it all goes out at once.
+local LINE_GAP = 0.2
+local sendGeneration = 0
 function ns.SendLines(lines, channel, target)
     local c = ns.CHANNEL_BY_KEY[channel]
     if not c then return false, "channel" end
@@ -225,9 +231,26 @@ function ns.SendLines(lines, channel, target)
     elseif not c.avail() then
         return false, "channel"
     end
-    for _, line in ipairs(lines) do
-        local ok, err = Send(line, channel, target)
-        if not ok then return false, err end
+    sendGeneration = sendGeneration + 1 -- a new share replaces lines still waiting from an old one
+    if c.needsClick then
+        for _, line in ipairs(lines) do
+            local ok, err = Send(line, channel, target)
+            if not ok then return false, err end
+        end
+        return true
+    end
+    local ok, err = Send(lines[1], channel, target)
+    if not ok then return false, err end
+    local gen = sendGeneration
+    for i = 2, #lines do
+        C_Timer.After((i - 1) * LINE_GAP, function()
+            if gen ~= sendGeneration then return end
+            local sent, why = Send(lines[i], channel, target)
+            if not sent then
+                sendGeneration = sendGeneration + 1 -- drop the rest
+                ns.Print(ns.ReasonText(why))
+            end
+        end)
     end
     return true
 end
