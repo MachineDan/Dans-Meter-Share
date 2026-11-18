@@ -517,14 +517,15 @@ ns.ShareWindow(win1, "PARTY")
 Expect(printed[1]:find("hiding"), "hidden numbers explained")
 Eq(#sent, 0, "nothing sent while hidden")
 state.secret = false
--- chat lockdown (encounters) too
+-- chat lockdown alone isn't a reason to wait: the click may post (seen: it reads true outdoors)
 state.lockdown = true
 Reset()
 ns.ShareWindow(win1, "PARTY")
-Eq(#sent, 0, "chat lockdown: nothing sent")
-Expect(printed[1]:find("tell you when it ends"), "chat lockdown explained")
+Eq(#sent, ns.db.lines + 1, "chat lockdown, not in combat: posted from the click")
+local shareEntry
+for _, e in ipairs(ns.db.log) do if e:find(" share PARTY ") then shareEntry = e end end
+Expect(shareEntry and shareEntry:find("chatLockdown=true"), "share logs the lockdown state: " .. tostring(shareEntry))
 state.lockdown = false
-Fire("PLAYER_REGEN_ENABLED")
 ns.remind = nil
 
 -- Slash command --------------------------------------------------------------------------------------

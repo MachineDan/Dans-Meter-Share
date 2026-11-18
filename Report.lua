@@ -160,7 +160,8 @@ function ns.ShareWindow(window, channel, limit, target)
     end
     ns.DB().lastChannel = channel
 
-    if ns.IsLockedDown() then
+    ns.Log("share", channel, ns.RestrictionSnapshot())
+    if InCombatLockdown() then
         ns.RemindAfterCombat(channel, target)
         return
     end

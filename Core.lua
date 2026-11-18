@@ -129,20 +129,15 @@ function ns.RestrictionSnapshot()
     local inInstance, instanceType = IsInInstance and IsInInstance()
     parts[#parts + 1] = "instance=" .. tostring(instanceType or inInstance)
     parts[#parts + 1] = "combat=" .. tostring(InCombatLockdown())
+    local CI = C_ChatInfo
+    parts[#parts + 1] = "chatLockdown=" .. tostring(CI and CI.InChatMessagingLockdown and CI.InChatMessagingLockdown())
     return table.concat(parts, " ")
 end
 
--- True while the game keeps the meter's numbers hidden from addons or blocks addon chat.
-function ns.IsLockedDown()
-    if InCombatLockdown() then return true end
-    if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
-        return true
-    end
-    return false
-end
-
--- Clicked during combat: nothing can be posted later without a click, so remind the player when
--- combat ends (shift-click repeats the channel they picked).
+-- Clicked during combat (the meter's numbers are hidden then): nothing can be posted later without
+-- a click, so remind the player when combat ends (shift-click repeats the channel they picked).
+-- C_ChatInfo.InChatMessagingLockdown() is NOT a reason to wait: it seems to just mean "chat only
+-- from a click", which a click satisfies; a real refusal is caught as ADDON_ACTION_BLOCKED.
 ns.remind = nil
 function ns.RemindAfterCombat(channel, target)
     ns.remind = { channel = channel, target = target }
