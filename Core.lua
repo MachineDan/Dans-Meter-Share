@@ -32,8 +32,7 @@ end
 
 -- Chat ---------------------------------------------------------------------------------------------
 
--- Channels in menu order. avail() says whether you can talk there right now. needsClick: the game
--- only lets an addon use it straight from a click (say outside instances).
+-- Channels in menu order. avail() says whether you can talk there right now.
 ns.CHANNELS = {
     { key = "PARTY", label = PARTY or "Party",
       avail = function() return IsInGroup(LE_PARTY_CATEGORY_HOME) end },
@@ -43,7 +42,7 @@ ns.CHANNELS = {
       avail = function() return IsInGroup(LE_PARTY_CATEGORY_INSTANCE) end },
     { key = "GUILD", label = GUILD or "Guild",
       avail = function() return IsInGuild() end },
-    { key = "SAY", label = SAY or "Say", needsClick = true,
+    { key = "SAY", label = SAY or "Say",
       avail = function() return true end },
     -- Whisper needs a name: the menu offers people you whispered lately, or typing one.
     { key = "WHISPER", label = WHISPER or "Whisper",
@@ -109,9 +108,9 @@ local function RawSend(msg, chatType, target)
     send(msg, chatType, nil, target)
 end
 
--- Sending from inside a chat event is refused with ADDON_ACTION_BLOCKED (seen in-game for guild chat
--- outdoors, no addon restriction active); sends from a click or a timer are fine (Details reports
--- from timers).
+-- The game only lets an addon post to chat straight from a click or key press. Sends from a chat
+-- event AND from a C_Timer are refused with ADDON_ACTION_BLOCKED (both seen in-game, out of combat,
+-- every addon restriction off), so every line of a share goes out inside the click itself.
 
 local function RestrictionActive(name)
     local RA, types = C_RestrictedActions, Enum and Enum.AddOnRestrictionType
@@ -215,13 +214,8 @@ function ns.OnSystemMessage(msg)
     end
 end
 
--- Send lines to chat. Returns ok, reason. The first line goes out now; the rest follow on a timer,
--- LINE_GAP apart, which keeps them in order (lines sent in one go once arrived shuffled). Same as
--- Details does. Never send from inside a chat event: the game blocks that (ADDON_ACTION_BLOCKED,
--- seen in-game when we sent each line on the echo of the previous one). Say outside instances
--- needs the click itself, so it all goes out at once.
-local LINE_GAP = 0.2
-local sendGeneration = 0
+-- Send lines to chat. Returns ok, reason. Every line goes out now, in the click (or /dms key press):
+-- the game blocks chat an addon sends later from a timer or an event. A blocked line stops the rest.
 function ns.SendLines(lines, channel, target)
     local c = ns.CHANNEL_BY_KEY[channel]
     if not c then return false, "channel" end
@@ -231,26 +225,9 @@ function ns.SendLines(lines, channel, target)
     elseif not c.avail() then
         return false, "channel"
     end
-    sendGeneration = sendGeneration + 1 -- a new share replaces lines still waiting from an old one
-    if c.needsClick then
-        for _, line in ipairs(lines) do
-            local ok, err = Send(line, channel, target)
-            if not ok then return false, err end
-        end
-        return true
-    end
-    local ok, err = Send(lines[1], channel, target)
-    if not ok then return false, err end
-    local gen = sendGeneration
-    for i = 2, #lines do
-        C_Timer.After((i - 1) * LINE_GAP, function()
-            if gen ~= sendGeneration then return end
-            local sent, why = Send(lines[i], channel, target)
-            if not sent then
-                sendGeneration = sendGeneration + 1 -- drop the rest
-                ns.Print(ns.ReasonText(why))
-            end
-        end)
+    for _, line in ipairs(lines) do
+        local ok, err = Send(line, channel, target)
+        if not ok then return false, err end
     end
     return true
 end
