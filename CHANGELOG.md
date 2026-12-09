@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-09)
 
 First release of **Dan's Meter Share**: a share button for WoW Forever's built-in damage meter.
 
@@ -11,6 +11,3 @@ First release of **Dan's Meter Share**: a share button for WoW Forever's built-i
 - **Shift-click** shares again in the last channel.
 - Click during combat and you're reminded when it ends (shift-click then posts it).
 - `/dms` slash command for macros.
-
-### Fixes
-- Shares stopped after the title with `ADDON_ACTION_BLOCKED`: the game refuses chat an addon sends from a timer, so every line now goes out in the click.
