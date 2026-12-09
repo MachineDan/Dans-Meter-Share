@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="media/dans-meter-share-logo.webp" alt="Dan's Meter Share logo" width="320">
+</p>
+
 # Dan's Meter Share
 
 Share WoW Forever's built-in damage meter in chat: the top 3, 5, 10 or everyone, in two clicks.
