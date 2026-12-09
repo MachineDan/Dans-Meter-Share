@@ -1,8 +1,9 @@
 # Dan's Meter Share
 
-Adds a share button to WoW Forever's built-in damage meter. Blizzard's meter stays exactly as it is;
-you just get a share button in each meter window's header, left of the session dropdown and styled
-like it.
+Share WoW Forever's built-in damage meter in chat: the top 3, 5, 10 or everyone, in two clicks.
+
+Dan's Meter Share doesn't replace Blizzard's meter. The meter stays exactly as it is; you just get a share
+button in each meter window's header, left of the session dropdown and styled like it.
 
 ## Features
 
@@ -21,9 +22,7 @@ like it.
   2. Tanky Bob 980.4k (9.6k/s, 27%)
   ```
 - **Shift-click** shares again in the last channel you used.
-- **During combat** the game hides the meter's numbers from addons. Click during combat and you get
-  a reminder when it ends: shift-click then.
-- Every extra meter window you open gets its own button.
+- **Every meter window** you open gets its own button.
 
 ## Installation
 
@@ -33,16 +32,33 @@ like it.
    `World of Warcraft\_forever_\Interface\AddOns\`. You should end up with `AddOns\DansMeterShare\DansMeterShare.toc`.
 3. Restart the game.
 
-## Commands
+Or install it through the CurseForge app, which does all of this for you.
 
-- `/dms party|raid|instance|guild|say [lines]`: share the main meter window (handy in a macro).
-- `/dms whisper name [lines]`: whisper it to someone.
-- `/dms lines 3|5|10|all`: set how many players to share.
+## Usage
+
+Click the share button in a meter window's header and pick a channel. There's no options page: how many
+players to share is picked in the same menu (**Top 5** by default).
+
+### Slash commands
+
+`/dms` and `/metershare` both work.
+
+| Command | What it does |
+| --- | --- |
+| `/dms party`, `raid`, `instance`, `guild` or `say` `[lines]` | Share the main meter window (handy in a macro) |
+| `/dms whisper <name> [lines]` | Whisper it to someone |
+| `/dms lines 3`, `5`, `10` or `all` | Set how many players to share |
+
+## Good to know
+
+- **During combat the game hides the meter's numbers from addons.** Click during combat and you get
+  a reminder when it ends: shift-click then to share in the same channel.
+- **All** stops at 40 lines, so a full raid can't flood the chat.
 
 ## Compatibility
 
-Made for WoW Forever and its built-in damage meter.
+Made for the WoW Forever (**1.60**) client and its built-in damage meter. No libraries.
 
 ## License
 
-MIT
+[MIT](LICENSE)
