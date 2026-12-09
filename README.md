@@ -25,8 +25,24 @@ like it.
   a reminder when it ends: shift-click then.
 - Every extra meter window you open gets its own button.
 
+## Installation
+
+1. Download **`DansMeterShare-x.y.z.zip`** from the [latest release](https://github.com/MachineDan/Dans-Meter-Share/releases/latest)
+   (not the "Source code" downloads, and not **Code → Download ZIP**).
+2. Open the zip and drag the **`DansMeterShare`** folder inside it into your AddOns folder, for example
+   `World of Warcraft\_forever_\Interface\AddOns\`. You should end up with `AddOns\DansMeterShare\DansMeterShare.toc`.
+3. Restart the game.
+
 ## Commands
 
 - `/dms party|raid|instance|guild|say [lines]`: share the main meter window (handy in a macro).
 - `/dms whisper name [lines]`: whisper it to someone.
 - `/dms lines 3|5|10|all`: set how many players to share.
+
+## Compatibility
+
+Made for WoW Forever and its built-in damage meter.
+
+## License
+
+MIT
